@@ -257,69 +257,203 @@ async def test_club_rencontres_uses_exact_code_filter() -> None:
     assert search.await_count == 1
 
 
-@pytest.mark.asyncio
-async def test_sportsregions_404_opens_cooldown() -> None:
+def _reset_sportsregions() -> None:
     mf._SPORTSREGIONS_CACHE.clear()
+    mf._SPORTSREGIONS_INFLIGHT.clear()
     mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+    mf._SPORTSREGIONS_STATE["consecutive_404"] = 0
+    mf._SPORTSREGIONS_STATE["half_open_probe"] = False
+    mf._SPORTSREGIONS_CLIENT = None
+    mf._SPORTSREGIONS_SEM = None
+
+
+_SAMPLE_SR_HTML = (
+    "<table>"
+    "<tr><td>14/11/2026</td></tr>"
+    "<tr><td></td><td>2</td><td>GERZAT BASKET</td><td>94</td><td>46</td><td>AL AUBIERE</td><td></td></tr>"
+    "</table>"
+)
+
+
+@pytest.mark.asyncio
+async def test_sportsregions_isolated_404_does_not_block_other_poules() -> None:
+    _reset_sportsregions()
+    created_clients = 0
+    requested_urls: list[str] = []
+
+    class _FakeClient:
+        is_closed = False
+
+        async def get(self, url: str) -> httpx.Response:
+            requested_urls.append(url)
+            if url.endswith("/200000003062744"):
+                return httpx.Response(404, request=httpx.Request("GET", url))
+            return httpx.Response(
+                200, text=_SAMPLE_SR_HTML, request=httpx.Request("GET", url)
+            )
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+
+    def _make_client(*a: object, **k: object) -> _FakeClient:
+        nonlocal created_clients
+        created_clients += 1
+        return _FakeClient()
+
+    try:
+        with patch.object(mf.httpx, "AsyncClient", _make_client):
+            # 1er 404 isolé : caché négativement pour cette poule
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
+            )
+            # 2e appel sur la même poule : servi depuis le cache négatif (0 réseau)
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
+            )
+            # Autre poule valide : NON bloquée par le 404 isolé, et réinitialise consecutive_404
+            res = await mf.fetch_sportsregions_poule_rencontres(
+                "200000003062745", competition_id="99"
+            )
+            assert len(res) == 1
+            assert res[0]["competitionId"] == "99"
+            assert mf._SPORTSREGIONS_STATE["consecutive_404"] == 0
+
+        assert created_clients == 1
+        assert len(requested_urls) == 2
+    finally:
+        _reset_sportsregions()
+
+
+@pytest.mark.asyncio
+async def test_sportsregions_global_404_opens_cooldown_and_serves_cached_and_stale() -> (
+    None
+):
+    _reset_sportsregions()
     calls = 0
 
     class _FakeClient:
-        async def __aenter__(self) -> _FakeClient:
-            return self
-
-        async def __aexit__(self, *exc: object) -> bool:
-            return False
+        is_closed = False
 
         async def get(self, url: str) -> httpx.Response:
             nonlocal calls
             calls += 1
             return httpx.Response(404, request=httpx.Request("GET", url))
 
+        async def aclose(self) -> None:
+            self.is_closed = True
+
     try:
+        # Pré-charge une poule fraîche et une poule expirée (stale)
+        now = mf.time.monotonic()
+        fresh_item = [{"id": "fresh", "competitionId": ""}]
+        stale_item = [{"id": "stale", "competitionId": ""}]
+        mf._SPORTSREGIONS_CACHE["200000003062700"] = (now, fresh_item, 900.0)
+        mf._SPORTSREGIONS_CACHE["200000003062701"] = (now - 1000.0, stale_item, 900.0)
+
         with patch.object(mf.httpx, "AsyncClient", lambda *a, **k: _FakeClient()):
+            # 2 × 404 consécutifs sur des poules distinctes ouvrent le circuit global
             assert (
                 await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
             )
             assert (
                 await mf.fetch_sportsregions_poule_rencontres("200000003062745") == []
             )
+            assert calls == 2
+            assert mf._SPORTSREGIONS_STATE["unavailable_until"] > mf.time.monotonic()
 
-        assert calls == 1
+            # 3e poule inconnue : court-circuitée (0 appel réseau)
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003062746") == []
+            )
+            # Poule fraîche en cache : toujours servie malgré le circuit ouvert
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003062700")
+                == fresh_item
+            )
+            # Poule expirée en cache : servie en stale-if-error malgré le circuit ouvert
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003062701")
+                == stale_item
+            )
+            assert calls == 2
     finally:
-        mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
-        mf._SPORTSREGIONS_CACHE.clear()
+        _reset_sportsregions()
 
 
 @pytest.mark.asyncio
-async def test_sportsregions_concurrent_probe_collapses_to_one() -> None:
-    mf._SPORTSREGIONS_CACHE.clear()
-    mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+async def test_sportsregions_singleflight_and_bounded_burst() -> None:
+    _reset_sportsregions()
     calls = 0
 
     class _FakeClient:
-        async def __aenter__(self) -> _FakeClient:
-            return self
-
-        async def __aexit__(self, *exc: object) -> bool:
-            return False
+        is_closed = False
 
         async def get(self, url: str) -> httpx.Response:
             nonlocal calls
             calls += 1
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)
             return httpx.Response(404, request=httpx.Request("GET", url))
 
+        async def aclose(self) -> None:
+            self.is_closed = True
+
     try:
+        with patch.object(mf.httpx, "AsyncClient", lambda *a, **k: _FakeClient()):
+            # 5 requêtes concurrentes pour la MÊME poule -> 1 seule requête réseau (singleflight)
+            results = await asyncio.gather(
+                *(
+                    mf.fetch_sportsregions_poule_rencontres("200000003062744")
+                    for _ in range(5)
+                )
+            )
+            assert all(r == [] for r in results)
+            assert calls == 1
+
+            # 5 requêtes concurrentes sur 5 poules distinctes en panne -> bornées par Semaphore(2), les 3 suivantes court-circuitées
+            await asyncio.gather(
+                *(
+                    mf.fetch_sportsregions_poule_rencontres(str(200000003062750 + i))
+                    for i in range(5)
+                )
+            )
+            assert calls == 3
+            assert mf._SPORTSREGIONS_STATE["unavailable_until"] > mf.time.monotonic()
+    finally:
+        _reset_sportsregions()
+
+
+@pytest.mark.asyncio
+async def test_sportsregions_half_open_allows_only_one_probe() -> None:
+    _reset_sportsregions()
+    calls = 0
+
+    class _FakeClient:
+        is_closed = False
+
+        async def get(self, url: str) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.01)
+            return httpx.Response(
+                200, text=_SAMPLE_SR_HTML, request=httpx.Request("GET", url)
+            )
+
+        async def aclose(self) -> None:
+            self.is_closed = True
+
+    try:
+        # Simule un cooldown qui vient d'expirer (mode half-open)
+        mf._SPORTSREGIONS_STATE["unavailable_until"] = mf.time.monotonic() - 1.0
         with patch.object(mf.httpx, "AsyncClient", lambda *a, **k: _FakeClient()):
             await asyncio.gather(
                 mf.fetch_sportsregions_poule_rencontres("200000003062744"),
                 mf.fetch_sportsregions_poule_rencontres("200000003062745"),
+                mf.fetch_sportsregions_poule_rencontres("200000003062746"),
             )
-
-        assert calls == 1
+            assert calls == 1
+            assert mf._SPORTSREGIONS_STATE["unavailable_until"] == 0.0
     finally:
-        mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
-        mf._SPORTSREGIONS_CACHE.clear()
+        _reset_sportsregions()
 
 
 def test_reset_host_waf_block() -> None:

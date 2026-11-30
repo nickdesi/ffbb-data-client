@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html as html_lib
 import os
@@ -23,10 +24,21 @@ from ..config import (
 from .http_requests_utils import http_post_json_async
 
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
-_SPORTSREGIONS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+# pid -> (cached_at_monotonic, rencontres, ttl_seconds)
+_SPORTSREGIONS_CACHE: dict[str, tuple[float, list[dict[str, Any]], float]] = {}
 _SPORTSREGIONS_TTL_S = 900.0
-_SPORTSREGIONS_STATE: dict[str, float] = {"unavailable_until": 0.0}
+_SPORTSREGIONS_STALE_RETRY_S = 300.0
 _SPORTSREGIONS_COOLDOWN_S = 300.0
+_SPORTSREGIONS_404_THRESHOLD = 2
+_SPORTSREGIONS_MAX_CONCURRENCY = 2
+_SPORTSREGIONS_STATE: dict[str, Any] = {
+    "unavailable_until": 0.0,
+    "consecutive_404": 0,
+    "half_open_probe": False,
+}
+_SPORTSREGIONS_CLIENT: httpx.AsyncClient | None = None
+_SPORTSREGIONS_INFLIGHT: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
+_SPORTSREGIONS_SEM: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
 _SR_TABLE_RE = re.compile(r"<table[^>]*>(.*?)</table>", re.S | re.I)
 _SR_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
 _SR_CELL_RE = re.compile(r"<t[hd][^>]*>(.*?)</t[hd]>", re.S | re.I)
@@ -38,50 +50,50 @@ def _norm_team(name: str) -> str:
     return " ".join(str(name or "").upper().split())
 
 
-async def fetch_sportsregions_poule_rencontres(
-    poule_id: str,
-    competition_id: str = "",
-) -> list[dict[str, Any]]:
-    """Récupère l'ensemble des journées (J1..Jn) d'une poule via la passerelle SportsRegions."""
-    if os.getenv("FFBB_ENABLE_SPORTSREGIONS", "1").lower() in ("0", "false", "no"):
-        return []
-    pid = str(poule_id).strip()
-    if not pid.isdigit():
-        return []
-
-    now = time.monotonic()
-    if now < _SPORTSREGIONS_STATE["unavailable_until"]:
-        return []
-
-    cached = _SPORTSREGIONS_CACHE.get(pid)
-    if cached and (now - cached[0]) < _SPORTSREGIONS_TTL_S:
-        return [dict(item) for item in cached[1]]
-
-    base_url = os.getenv(
-        "FFBB_SPORTSREGIONS_BASE_URL", "https://www.gerzatbasket.com"
-    ).rstrip("/")
-    url = f"{base_url}/ffbb/poules/{pid}"
-    # Fail-closed probe: block concurrent requests before the network call so a
-    # dead gateway cannot amplify one request into a burst of DNS lookups.
-    _SPORTSREGIONS_STATE["unavailable_until"] = now + _SPORTSREGIONS_COOLDOWN_S
-    try:
-        async with httpx.AsyncClient(
+def _get_sportsregions_client() -> httpx.AsyncClient:
+    """Client HTTPX partagé en keep-alive pour éviter une résolution DNS par requête."""
+    global _SPORTSREGIONS_CLIENT
+    if _SPORTSREGIONS_CLIENT is None or _SPORTSREGIONS_CLIENT.is_closed:
+        _SPORTSREGIONS_CLIENT = httpx.AsyncClient(
             timeout=5.0,
             follow_redirects=True,
+            limits=httpx.Limits(
+                max_keepalive_connections=4,
+                max_connections=8,
+                keepalive_expiry=60.0,
+            ),
             headers={"User-Agent": "Mozilla/5.0 (compatible; ffbb-data-client/1.0)"},
-        ) as client:
-            resp = await client.get(url)
-            if resp.status_code != 200:
-                return []
-            page_html = resp.text
-    except Exception:
-        return []
+        )
+    return _SPORTSREGIONS_CLIENT
 
-    _SPORTSREGIONS_STATE["unavailable_until"] = 0.0
 
+async def aclose_sportsregions_client() -> None:
+    """Ferme proprement le client HTTPX partagé SportsRegions."""
+    global _SPORTSREGIONS_CLIENT
+    if _SPORTSREGIONS_CLIENT is not None and not _SPORTSREGIONS_CLIENT.is_closed:
+        await _SPORTSREGIONS_CLIENT.aclose()
+    _SPORTSREGIONS_CLIENT = None
+
+
+def _get_sportsregions_semaphore() -> asyncio.Semaphore:
+    global _SPORTSREGIONS_SEM
+    loop = asyncio.get_running_loop()
+    if _SPORTSREGIONS_SEM is None or _SPORTSREGIONS_SEM[0] is not loop:
+        _SPORTSREGIONS_SEM = (loop, asyncio.Semaphore(_SPORTSREGIONS_MAX_CONCURRENCY))
+    return _SPORTSREGIONS_SEM[1]
+
+
+def _copy_rencontres(
+    items: list[dict[str, Any]], competition_id: str
+) -> list[dict[str, Any]]:
+    if not competition_id:
+        return [dict(item) for item in items]
+    return [{**item, "competitionId": competition_id} for item in items]
+
+
+def _parse_sportsregions_html(pid: str, page_html: str) -> list[dict[str, Any]]:
     tables = _SR_TABLE_RE.findall(page_html)
     if not tables:
-        _SPORTSREGIONS_CACHE[pid] = (now, [])
         return []
 
     parsed: list[dict[str, Any]] = []
@@ -116,7 +128,7 @@ async def fetch_sportsregions_poule_rencontres(
                     "numero": "",
                     "numeroJournee": jour,
                     "idPoule": pid,
-                    "competitionId": competition_id,
+                    "competitionId": "",
                     "resultatEquipe1": s1 if joue else "",
                     "resultatEquipe2": s2 if joue else "",
                     "joue": joue,
@@ -127,9 +139,122 @@ async def fetch_sportsregions_poule_rencontres(
                     "date_rencontre": f"{current_date_iso}T00:00:00",
                 }
             )
+    return parsed
 
-    _SPORTSREGIONS_CACHE[pid] = (now, parsed)
-    return [dict(item) for item in parsed]
+
+async def _fetch_sportsregions_uncached(
+    pid: str,
+    stale_fallback: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Exécute la requête réseau bornée par sémaphore + circuit breaker 3 états."""
+    sem = _get_sportsregions_semaphore()
+    async with sem:
+        now = time.monotonic()
+        # Double-check du cache et du circuit après attente du sémaphore
+        cached = _SPORTSREGIONS_CACHE.get(pid)
+        if cached and (now - cached[0]) < cached[2]:
+            return cached[1]
+
+        unavailable_until = float(_SPORTSREGIONS_STATE["unavailable_until"])
+        if now < unavailable_until:
+            return stale_fallback
+
+        is_half_open = unavailable_until > 0.0
+        if is_half_open:
+            if _SPORTSREGIONS_STATE["half_open_probe"]:
+                return stale_fallback
+            _SPORTSREGIONS_STATE["half_open_probe"] = True
+
+        base_url = os.getenv(
+            "FFBB_SPORTSREGIONS_BASE_URL", "https://www.gerzatbasket.com"
+        ).rstrip("/")
+        url = f"{base_url}/ffbb/poules/{pid}"
+
+        try:
+            client = _get_sportsregions_client()
+            resp = await client.get(url)
+        except Exception:
+            _SPORTSREGIONS_STATE["unavailable_until"] = (
+                time.monotonic() + _SPORTSREGIONS_COOLDOWN_S
+            )
+            return stale_fallback
+        finally:
+            if is_half_open:
+                _SPORTSREGIONS_STATE["half_open_probe"] = False
+
+        checked_at = time.monotonic()
+        if resp.status_code == 200:
+            _SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+            _SPORTSREGIONS_STATE["consecutive_404"] = 0
+            parsed = _parse_sportsregions_html(pid, resp.text)
+            _SPORTSREGIONS_CACHE[pid] = (checked_at, parsed, _SPORTSREGIONS_TTL_S)
+            return parsed
+
+        if resp.status_code == 404:
+            # Cache négatif par poule (ou prolongation du stale) sans bloquer les autres poules sur un 404 isolé
+            retry_ttl = (
+                _SPORTSREGIONS_STALE_RETRY_S if stale_fallback else _SPORTSREGIONS_TTL_S
+            )
+            _SPORTSREGIONS_CACHE[pid] = (checked_at, stale_fallback, retry_ttl)
+            _SPORTSREGIONS_STATE["consecutive_404"] = (
+                int(_SPORTSREGIONS_STATE["consecutive_404"]) + 1
+            )
+            if (
+                is_half_open
+                or int(_SPORTSREGIONS_STATE["consecutive_404"])
+                >= _SPORTSREGIONS_404_THRESHOLD
+            ):
+                _SPORTSREGIONS_STATE["unavailable_until"] = (
+                    checked_at + _SPORTSREGIONS_COOLDOWN_S
+                )
+            return stale_fallback
+
+        # 429 / 5xx / autres erreurs amont : ouverture immédiate du circuit global
+        _SPORTSREGIONS_STATE["unavailable_until"] = (
+            checked_at + _SPORTSREGIONS_COOLDOWN_S
+        )
+        return stale_fallback
+
+
+async def fetch_sportsregions_poule_rencontres(
+    poule_id: str,
+    competition_id: str = "",
+) -> list[dict[str, Any]]:
+    """Récupère l'ensemble des journées (J1..Jn) d'une poule via la passerelle SportsRegions."""
+    if os.getenv("FFBB_ENABLE_SPORTSREGIONS", "1").lower() in ("0", "false", "no"):
+        return []
+    pid = str(poule_id).strip()
+    if not pid.isdigit():
+        return []
+
+    now = time.monotonic()
+    cached = _SPORTSREGIONS_CACHE.get(pid)
+    if cached and (now - cached[0]) < cached[2]:
+        return _copy_rencontres(cached[1], competition_id)
+
+    stale_fallback = cached[1] if (cached and cached[1]) else []
+
+    unavailable_until = float(_SPORTSREGIONS_STATE["unavailable_until"])
+    if now < unavailable_until:
+        return _copy_rencontres(stale_fallback, competition_id)
+    if unavailable_until > 0.0 and _SPORTSREGIONS_STATE["half_open_probe"]:
+        return _copy_rencontres(stale_fallback, competition_id)
+
+    inflight = _SPORTSREGIONS_INFLIGHT.get(pid)
+    if inflight is None or inflight.done():
+        inflight = asyncio.create_task(
+            _fetch_sportsregions_uncached(pid, stale_fallback)
+        )
+        _SPORTSREGIONS_INFLIGHT[pid] = inflight
+        try:
+            result = await inflight
+        finally:
+            if _SPORTSREGIONS_INFLIGHT.get(pid) is inflight:
+                _SPORTSREGIONS_INFLIGHT.pop(pid, None)
+    else:
+        result = await inflight
+
+    return _copy_rencontres(result, competition_id)
 
 
 def register_poule_competition(
