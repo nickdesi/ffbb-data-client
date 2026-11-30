@@ -22,6 +22,7 @@ from ..config import (
     MEILISEARCH_INDEX_RENCONTRES,
 )
 from .http_requests_utils import http_post_json_async
+from .poule_archive import archive_rencontres, load_archived_rencontres
 
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
 # pid -> (cached_at_monotonic, rencontres, ttl_seconds)
@@ -29,11 +30,9 @@ _SPORTSREGIONS_CACHE: dict[str, tuple[float, list[dict[str, Any]], float]] = {}
 _SPORTSREGIONS_TTL_S = 900.0
 _SPORTSREGIONS_STALE_RETRY_S = 300.0
 _SPORTSREGIONS_COOLDOWN_S = 300.0
-_SPORTSREGIONS_404_THRESHOLD = 2
 _SPORTSREGIONS_MAX_CONCURRENCY = 2
 _SPORTSREGIONS_STATE: dict[str, Any] = {
     "unavailable_until": 0.0,
-    "consecutive_404": 0,
     "half_open_probe": False,
 }
 _SPORTSREGIONS_CLIENT: httpx.AsyncClient | None = None
@@ -185,25 +184,18 @@ async def _fetch_sportsregions_uncached(
         checked_at = time.monotonic()
         if resp.status_code == 200:
             _SPORTSREGIONS_STATE["unavailable_until"] = 0.0
-            _SPORTSREGIONS_STATE["consecutive_404"] = 0
             parsed = _parse_sportsregions_html(pid, resp.text)
             _SPORTSREGIONS_CACHE[pid] = (checked_at, parsed, _SPORTSREGIONS_TTL_S)
             return parsed
 
         if resp.status_code == 404:
-            # Cache négatif par poule (ou prolongation du stale) sans bloquer les autres poules sur un 404 isolé
+            # Un 404 est normal pour toute poule hors périmètre du site club (National, Régional, hors 63) :
+            # cache négatif par poule (ou prolongation du stale) sans ouvrir le disjoncteur global.
             retry_ttl = (
                 _SPORTSREGIONS_STALE_RETRY_S if stale_fallback else _SPORTSREGIONS_TTL_S
             )
             _SPORTSREGIONS_CACHE[pid] = (checked_at, stale_fallback, retry_ttl)
-            _SPORTSREGIONS_STATE["consecutive_404"] = (
-                int(_SPORTSREGIONS_STATE["consecutive_404"]) + 1
-            )
-            if (
-                is_half_open
-                or int(_SPORTSREGIONS_STATE["consecutive_404"])
-                >= _SPORTSREGIONS_404_THRESHOLD
-            ):
+            if is_half_open:
                 _SPORTSREGIONS_STATE["unavailable_until"] = (
                     checked_at + _SPORTSREGIONS_COOLDOWN_S
                 )
@@ -374,9 +366,30 @@ async def poule_from_meilisearch(
     rencontres: list[dict[str, Any]] = []
     if not cid and not poule_entry:
         sr_only = await fetch_sportsregions_poule_rencontres(pid)
-        if not sr_only:
+        archived_only = load_archived_rencontres(pid)
+        if not sr_only and not archived_only:
             return None
-        rencontres = sr_only
+        rencontres = list(sr_only)
+        if archived_only:
+            seen_keys = {
+                (
+                    str(m.get("numeroJournee") or ""),
+                    _norm_team(m.get("nomEquipe1") or ""),
+                    _norm_team(m.get("nomEquipe2") or ""),
+                )
+                for m in rencontres
+            }
+            for arch_m in archived_only:
+                key = (
+                    str(arch_m.get("numeroJournee") or ""),
+                    _norm_team(arch_m.get("nomEquipe1") or ""),
+                    _norm_team(arch_m.get("nomEquipe2") or ""),
+                )
+                if key not in seen_keys:
+                    rencontres.append(arch_m)
+                    seen_keys.add(key)
+        if sr_only:
+            archive_rencontres(pid, rencontres)
     else:
         rencontres_raw: list[dict[str, Any]] = []
         if cid and poule_nom:
@@ -447,15 +460,15 @@ async def poule_from_meilisearch(
 
         # Enrichissement SportsRegions : récupère les journées hors fenêtre glissante Meilisearch (J1, J2, J5, J6...)
         sr_rencontres = await fetch_sportsregions_poule_rencontres(pid, cid)
+        by_key: dict[tuple[str, str, str], dict[str, Any]] = {
+            (
+                str(m.get("numeroJournee") or ""),
+                _norm_team(m.get("nomEquipe1") or ""),
+                _norm_team(m.get("nomEquipe2") or ""),
+            ): m
+            for m in rencontres
+        }
         if sr_rencontres:
-            by_key: dict[tuple[str, str, str], dict[str, Any]] = {
-                (
-                    str(m.get("numeroJournee") or ""),
-                    _norm_team(m.get("nomEquipe1") or ""),
-                    _norm_team(m.get("nomEquipe2") or ""),
-                ): m
-                for m in rencontres
-            }
             for sr_m in sr_rencontres:
                 key = (
                     str(sr_m.get("numeroJournee") or ""),
@@ -470,6 +483,26 @@ async def poule_from_meilisearch(
                     existing["joue"] = 1
                     existing["resultatEquipe1"] = sr_m["resultatEquipe1"]
                     existing["resultatEquipe2"] = sr_m["resultatEquipe2"]
+
+        # Archive SQLite persistante : conserve les journées sorties de la fenêtre Meilisearch (toute France)
+        archived_rencontres = load_archived_rencontres(pid, cid)
+        for arch_m in archived_rencontres:
+            key = (
+                str(arch_m.get("numeroJournee") or ""),
+                _norm_team(arch_m.get("nomEquipe1") or ""),
+                _norm_team(arch_m.get("nomEquipe2") or ""),
+            )
+            existing = by_key.get(key)
+            if existing is None:
+                rencontres.append(arch_m)
+                by_key[key] = arch_m
+            elif existing.get("joue") == 0 and arch_m.get("joue") == 1:
+                existing["joue"] = 1
+                existing["resultatEquipe1"] = arch_m["resultatEquipe1"]
+                existing["resultatEquipe2"] = arch_m["resultatEquipe2"]
+
+        if rencontres:
+            archive_rencontres(pid, rencontres)
 
     rencontres.sort(
         key=lambda m: (

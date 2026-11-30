@@ -106,8 +106,10 @@ async def lifespan(app: FastAPI):
         # Attente sans propagation : la tâche annulée lève CancelledError.
         await asyncio.gather(watchdog, return_exceptions=True)
         from .helpers.meilisearch_fallback import aclose_sportsregions_client
+        from .helpers.poule_archive import close_archive
 
         await aclose_sportsregions_client()
+        close_archive()
         await aclose_default_clients()
 
 

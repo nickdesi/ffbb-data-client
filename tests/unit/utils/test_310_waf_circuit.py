@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -261,7 +262,6 @@ def _reset_sportsregions() -> None:
     mf._SPORTSREGIONS_CACHE.clear()
     mf._SPORTSREGIONS_INFLIGHT.clear()
     mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
-    mf._SPORTSREGIONS_STATE["consecutive_404"] = 0
     mf._SPORTSREGIONS_STATE["half_open_probe"] = False
     mf._SPORTSREGIONS_CLIENT = None
     mf._SPORTSREGIONS_SEM = None
@@ -276,7 +276,9 @@ _SAMPLE_SR_HTML = (
 
 
 @pytest.mark.asyncio
-async def test_sportsregions_isolated_404_does_not_block_other_poules() -> None:
+async def test_sportsregions_404_caches_per_poule_without_opening_global_circuit() -> (
+    None
+):
     _reset_sportsregions()
     created_clients = 0
     requested_urls: list[str] = []
@@ -286,11 +288,11 @@ async def test_sportsregions_isolated_404_does_not_block_other_poules() -> None:
 
         async def get(self, url: str) -> httpx.Response:
             requested_urls.append(url)
-            if url.endswith("/200000003062744"):
-                return httpx.Response(404, request=httpx.Request("GET", url))
-            return httpx.Response(
-                200, text=_SAMPLE_SR_HTML, request=httpx.Request("GET", url)
-            )
+            if url.endswith("/200000003062745"):
+                return httpx.Response(
+                    200, text=_SAMPLE_SR_HTML, request=httpx.Request("GET", url)
+                )
+            return httpx.Response(404, request=httpx.Request("GET", url))
 
         async def aclose(self) -> None:
             self.is_closed = True
@@ -302,32 +304,33 @@ async def test_sportsregions_isolated_404_does_not_block_other_poules() -> None:
 
     try:
         with patch.object(mf.httpx, "AsyncClient", _make_client):
-            # 1er 404 isolé : caché négativement pour cette poule
+            # Plusieurs 404 hors périmètre (ex: NM1, IDF) : cachés négativement par poule
             assert (
-                await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
+                await mf.fetch_sportsregions_poule_rencontres("200000003054368") == []
             )
-            # 2e appel sur la même poule : servi depuis le cache négatif (0 réseau)
             assert (
-                await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
+                await mf.fetch_sportsregions_poule_rencontres("200000003054965") == []
             )
-            # Autre poule valide : NON bloquée par le 404 isolé, et réinitialise consecutive_404
+            # Re-demander ces mêmes poules : 0 appel réseau
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003054368") == []
+            )
+            # Le circuit global reste FERMÉ -> une poule du 63 est servie normalement
+            assert mf._SPORTSREGIONS_STATE["unavailable_until"] == 0.0
             res = await mf.fetch_sportsregions_poule_rencontres(
                 "200000003062745", competition_id="99"
             )
             assert len(res) == 1
             assert res[0]["competitionId"] == "99"
-            assert mf._SPORTSREGIONS_STATE["consecutive_404"] == 0
 
         assert created_clients == 1
-        assert len(requested_urls) == 2
+        assert len(requested_urls) == 3
     finally:
         _reset_sportsregions()
 
 
 @pytest.mark.asyncio
-async def test_sportsregions_global_404_opens_cooldown_and_serves_cached_and_stale() -> (
-    None
-):
+async def test_sportsregions_5xx_opens_cooldown_and_serves_cached_and_stale() -> None:
     _reset_sportsregions()
     calls = 0
 
@@ -337,7 +340,7 @@ async def test_sportsregions_global_404_opens_cooldown_and_serves_cached_and_sta
         async def get(self, url: str) -> httpx.Response:
             nonlocal calls
             calls += 1
-            return httpx.Response(404, request=httpx.Request("GET", url))
+            return httpx.Response(503, request=httpx.Request("GET", url))
 
         async def aclose(self) -> None:
             self.is_closed = True
@@ -351,17 +354,14 @@ async def test_sportsregions_global_404_opens_cooldown_and_serves_cached_and_sta
         mf._SPORTSREGIONS_CACHE["200000003062701"] = (now - 1000.0, stale_item, 900.0)
 
         with patch.object(mf.httpx, "AsyncClient", lambda *a, **k: _FakeClient()):
-            # 2 × 404 consécutifs sur des poules distinctes ouvrent le circuit global
+            # 1 seul 503 ouvre immédiatement le circuit global
             assert (
                 await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
             )
-            assert (
-                await mf.fetch_sportsregions_poule_rencontres("200000003062745") == []
-            )
-            assert calls == 2
+            assert calls == 1
             assert mf._SPORTSREGIONS_STATE["unavailable_until"] > mf.time.monotonic()
 
-            # 3e poule inconnue : court-circuitée (0 appel réseau)
+            # Autre poule inconnue : court-circuitée (0 appel réseau)
             assert (
                 await mf.fetch_sportsregions_poule_rencontres("200000003062746") == []
             )
@@ -375,13 +375,13 @@ async def test_sportsregions_global_404_opens_cooldown_and_serves_cached_and_sta
                 await mf.fetch_sportsregions_poule_rencontres("200000003062701")
                 == stale_item
             )
-            assert calls == 2
+            assert calls == 1
     finally:
         _reset_sportsregions()
 
 
 @pytest.mark.asyncio
-async def test_sportsregions_singleflight_and_bounded_burst() -> None:
+async def test_sportsregions_singleflight_and_bounded_5xx_burst() -> None:
     _reset_sportsregions()
     calls = 0
 
@@ -392,7 +392,7 @@ async def test_sportsregions_singleflight_and_bounded_burst() -> None:
             nonlocal calls
             calls += 1
             await asyncio.sleep(0.01)
-            return httpx.Response(404, request=httpx.Request("GET", url))
+            return httpx.Response(503, request=httpx.Request("GET", url))
 
         async def aclose(self) -> None:
             self.is_closed = True
@@ -409,7 +409,8 @@ async def test_sportsregions_singleflight_and_bounded_burst() -> None:
             assert all(r == [] for r in results)
             assert calls == 1
 
-            # 5 requêtes concurrentes sur 5 poules distinctes en panne -> bornées par Semaphore(2), les 3 suivantes court-circuitées
+            # Reset cooldown puis 5 poules distinctes en panne 503 -> Semaphore(2) borne à 2 appels, puis circuit ouvert
+            mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
             await asyncio.gather(
                 *(
                     mf.fetch_sportsregions_poule_rencontres(str(200000003062750 + i))
@@ -420,6 +421,69 @@ async def test_sportsregions_singleflight_and_bounded_burst() -> None:
             assert mf._SPORTSREGIONS_STATE["unavailable_until"] > mf.time.monotonic()
     finally:
         _reset_sportsregions()
+
+
+def test_poule_archive_persists_history_without_score_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ffbb_data_client.helpers import poule_archive as pa
+
+    db_file = tmp_path / "poule_archive.db"
+    monkeypatch.setenv("FFBB_ARCHIVE_DB_PATH", str(db_file))
+    pa.close_archive()
+    try:
+        # Semaine 1 : Meilisearch renvoie J1 jouée
+        j1 = {
+            "id": "m1",
+            "numero": "1",
+            "numeroJournee": "1",
+            "idPoule": "200000003054368",
+            "competitionId": "100",
+            "resultatEquipe1": "82",
+            "resultatEquipe2": "74",
+            "joue": 1,
+            "nomEquipe1": "PARIS BASKET",
+            "nomEquipe2": "LYON SO",
+            "logoEquipe1": "logo1",
+            "logoEquipe2": "logo2",
+            "date_rencontre": "2026-11-07T20:00:00",
+        }
+        assert pa.archive_rencontres("200000003054368", [j1]) == 1
+
+        # Semaine 3 : J1 sortie de la fenêtre, J2 arrive + une copie non jouée de J1 ne doit PAS écraser le score
+        j1_unplayed = {
+            **j1,
+            "joue": 0,
+            "resultatEquipe1": "",
+            "resultatEquipe2": "",
+            "date_rencontre": "1970-01-01T00:00:00",
+        }
+        j2 = {
+            "id": "m2",
+            "numero": "2",
+            "numeroJournee": "2",
+            "idPoule": "200000003054368",
+            "competitionId": "100",
+            "resultatEquipe1": "70",
+            "resultatEquipe2": "65",
+            "joue": 1,
+            "nomEquipe1": "LYON SO",
+            "nomEquipe2": "PARIS BASKET",
+            "logoEquipe1": "logo2",
+            "logoEquipe2": "logo1",
+            "date_rencontre": "2026-11-14T20:00:00",
+        }
+        assert pa.archive_rencontres("200000003054368", [j1_unplayed, j2]) == 2
+
+        loaded = pa.load_archived_rencontres("200000003054368")
+        assert len(loaded) == 2
+        by_j = {m["numeroJournee"]: m for m in loaded}
+        assert by_j["1"]["joue"] == 1
+        assert by_j["1"]["resultatEquipe1"] == "82"
+        assert by_j["1"]["date_rencontre"] == "2026-11-07T20:00:00"
+        assert by_j["2"]["resultatEquipe2"] == "65"
+    finally:
+        pa.close_archive()
 
 
 @pytest.mark.asyncio
