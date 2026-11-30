@@ -61,6 +61,9 @@ async def fetch_sportsregions_poule_rencontres(
         "FFBB_SPORTSREGIONS_BASE_URL", "https://www.gerzatbasket.com"
     ).rstrip("/")
     url = f"{base_url}/ffbb/poules/{pid}"
+    # Fail-closed probe: block concurrent requests before the network call so a
+    # dead gateway cannot amplify one request into a burst of DNS lookups.
+    _SPORTSREGIONS_STATE["unavailable_until"] = now + _SPORTSREGIONS_COOLDOWN_S
     try:
         async with httpx.AsyncClient(
             timeout=5.0,
@@ -69,16 +72,12 @@ async def fetch_sportsregions_poule_rencontres(
         ) as client:
             resp = await client.get(url)
             if resp.status_code != 200:
-                _SPORTSREGIONS_STATE["unavailable_until"] = (
-                    time.monotonic() + _SPORTSREGIONS_COOLDOWN_S
-                )
                 return []
             page_html = resp.text
     except Exception:
-        _SPORTSREGIONS_STATE["unavailable_until"] = (
-            time.monotonic() + _SPORTSREGIONS_COOLDOWN_S
-        )
         return []
+
+    _SPORTSREGIONS_STATE["unavailable_until"] = 0.0
 
     tables = _SR_TABLE_RE.findall(page_html)
     if not tables:

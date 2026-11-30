@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -281,6 +282,38 @@ async def test_sportsregions_404_opens_cooldown() -> None:
             )
             assert (
                 await mf.fetch_sportsregions_poule_rencontres("200000003062745") == []
+            )
+
+        assert calls == 1
+    finally:
+        mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+        mf._SPORTSREGIONS_CACHE.clear()
+
+
+@pytest.mark.asyncio
+async def test_sportsregions_concurrent_probe_collapses_to_one() -> None:
+    mf._SPORTSREGIONS_CACHE.clear()
+    mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+    calls = 0
+
+    class _FakeClient:
+        async def __aenter__(self) -> _FakeClient:
+            return self
+
+        async def __aexit__(self, *exc: object) -> bool:
+            return False
+
+        async def get(self, url: str) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0)
+            return httpx.Response(404, request=httpx.Request("GET", url))
+
+    try:
+        with patch.object(mf.httpx, "AsyncClient", lambda *a, **k: _FakeClient()):
+            await asyncio.gather(
+                mf.fetch_sportsregions_poule_rencontres("200000003062744"),
+                mf.fetch_sportsregions_poule_rencontres("200000003062745"),
             )
 
         assert calls == 1
