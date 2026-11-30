@@ -256,6 +256,39 @@ async def test_club_rencontres_uses_exact_code_filter() -> None:
     assert search.await_count == 1
 
 
+@pytest.mark.asyncio
+async def test_sportsregions_404_opens_cooldown() -> None:
+    mf._SPORTSREGIONS_CACHE.clear()
+    mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+    calls = 0
+
+    class _FakeClient:
+        async def __aenter__(self) -> _FakeClient:
+            return self
+
+        async def __aexit__(self, *exc: object) -> bool:
+            return False
+
+        async def get(self, url: str) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(404, request=httpx.Request("GET", url))
+
+    try:
+        with patch.object(mf.httpx, "AsyncClient", lambda *a, **k: _FakeClient()):
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
+            )
+            assert (
+                await mf.fetch_sportsregions_poule_rencontres("200000003062745") == []
+            )
+
+        assert calls == 1
+    finally:
+        mf._SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+        mf._SPORTSREGIONS_CACHE.clear()
+
+
 def test_reset_host_waf_block() -> None:
     session = MagicMock()
     session.get.return_value = _blocked()

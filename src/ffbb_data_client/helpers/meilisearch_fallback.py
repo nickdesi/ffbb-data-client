@@ -25,6 +25,8 @@ from .http_requests_utils import http_post_json_async
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
 _SPORTSREGIONS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _SPORTSREGIONS_TTL_S = 900.0
+_SPORTSREGIONS_STATE: dict[str, float] = {"unavailable_until": 0.0}
+_SPORTSREGIONS_COOLDOWN_S = 300.0
 _SR_TABLE_RE = re.compile(r"<table[^>]*>(.*?)</table>", re.S | re.I)
 _SR_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
 _SR_CELL_RE = re.compile(r"<t[hd][^>]*>(.*?)</t[hd]>", re.S | re.I)
@@ -48,6 +50,9 @@ async def fetch_sportsregions_poule_rencontres(
         return []
 
     now = time.monotonic()
+    if now < _SPORTSREGIONS_STATE["unavailable_until"]:
+        return []
+
     cached = _SPORTSREGIONS_CACHE.get(pid)
     if cached and (now - cached[0]) < _SPORTSREGIONS_TTL_S:
         return [dict(item) for item in cached[1]]
@@ -64,13 +69,20 @@ async def fetch_sportsregions_poule_rencontres(
         ) as client:
             resp = await client.get(url)
             if resp.status_code != 200:
+                _SPORTSREGIONS_STATE["unavailable_until"] = (
+                    time.monotonic() + _SPORTSREGIONS_COOLDOWN_S
+                )
                 return []
             page_html = resp.text
     except Exception:
+        _SPORTSREGIONS_STATE["unavailable_until"] = (
+            time.monotonic() + _SPORTSREGIONS_COOLDOWN_S
+        )
         return []
 
     tables = _SR_TABLE_RE.findall(page_html)
     if not tables:
+        _SPORTSREGIONS_CACHE[pid] = (now, [])
         return []
 
     parsed: list[dict[str, Any]] = []
@@ -117,8 +129,7 @@ async def fetch_sportsregions_poule_rencontres(
                 }
             )
 
-    if parsed:
-        _SPORTSREGIONS_CACHE[pid] = (now, parsed)
+    _SPORTSREGIONS_CACHE[pid] = (now, parsed)
     return [dict(item) for item in parsed]
 
 
