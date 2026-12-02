@@ -11,21 +11,55 @@ from ffbb_data_client.api import app
 
 
 @pytest.mark.asyncio
-async def test_search_acronym_expansion():
+async def test_search_merges_club_acronym_hits():
     transport = ASGITransport(app=app)
     mock_client = MagicMock()
     mock_client.multi_search = MagicMock(
         return_value=[
-            {"index_uid": "organismes", "hits": [{"nom": "STADE CLERMONTOIS"}]}
+            {
+                "index_uid": "ffbbserver_organismes",
+                "hits": [
+                    {"id": "1", "nom": "JAVA CLUB"},
+                    {"id": "2", "nom": "JAV SPORT"},
+                ],
+            }
         ]
     )
-    with patch("ffbb_data_client.api.get_client", return_value=mock_client):
+    vichy = {"id": "9220", "nom": "JEANNE D'ARC DE VICHY"}
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.api.resolve_club_acronym",
+            AsyncMock(return_value=[vichy, {"id": "2", "nom": "JAV SPORT"}]),
+        ),
+    ):
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            r = await ac.get("/api/v1/search?query=SCBA")
-            assert r.status_code == 200
-            mock_client.multi_search.assert_called_with(
-                name="Stade Clermontois Basket Auvergne"
-            )
+            r = await ac.get("/api/v1/search?query=jav")
+    assert r.status_code == 200
+    mock_client.multi_search.assert_called_with(name="jav")
+    assert [h["id"] for h in r.json()[0]["hits"]] == ["2", "9220", "1"]
+
+
+def test_club_acronym_index():
+    from ffbb_data_client.helpers.club_acronyms import (
+        build_acronym_index,
+        normalize_query,
+    )
+
+    docs = [
+        {"id": "9220", "nom": "JEANNE D'ARC DE VICHY"},
+        {"id": "9326", "nom": "STADE CLERMONTOIS BASKET AUVERGNE"},
+        {"id": "7", "nom": "JL BOURG", "nomClubPro": "J.L. BOURG BASKET "},
+        {"id": "8", "nom": "SAS CCRB PRO", "nomClubPro": "SAS CCRB PRO"},
+    ] + [{"id": str(100 + i), "nom": f"BASKET CLUB {i}"} for i in range(30)]
+    index = build_acronym_index(docs)
+    assert index["JAV"] == ["9220"]
+    assert index["SCBA"] == ["9326"]
+    assert index["JLB"] == ["7"]
+    assert index["CCRB"] == ["8"]
+    assert "BASKET" not in index
+    assert normalize_query("j.a.v") == "JAV"
+    assert normalize_query("Stade Clermontois") is None
 
 
 @pytest.mark.asyncio

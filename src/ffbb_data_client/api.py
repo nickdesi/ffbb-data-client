@@ -32,11 +32,13 @@ from pydantic import BaseModel, Field
 
 from .clients.ffbb_data_client import FFBBDataClient
 from .config import API_FFBB_BASE_URL
+from .helpers.club_acronyms import resolve_club_acronym
 from .helpers.meilisearch_fallback import (
     club_rencontres_from_meilisearch,
     organisme_from_meilisearch,
 )
 from .helpers.normalization import parse_categorie
+from .models.organismes_hit import OrganismesHit
 from .models.query_fields_manager import QueryFieldsManager
 from .utils.retry_utils import aclose_default_clients, waf_blocked_hosts
 
@@ -982,26 +984,58 @@ async def search_ffbb(
             status_code=400,
             detail="Le terme de recherche doit comporter au moins 2 caractères.",
         )
-    # Résolution des acronymes fréquents (ex: SCBA -> Stade Clermontois Basket Auvergne)
-    _SEARCH_ACRONYMS = {
-        "SCBA": "Stade Clermontois Basket Auvergne",
-        "SCBF": "Stade Clermontois Basket Féminin",
-        "ASVEL": "LDLC ASVEL",
-        "SIG": "Strasbourg IG",
-        "JDA": "JDA Dijon",
-        "MSB": "Le Mans Sarthe Basket",
-        "EBPLO": "Elan Béarnais",
-        "CSP": "Limoges CSP",
-        "BCM": "Gravelines Dunkerque",
-        "ESSM": "Le Portel",
-    }
-    effective_query = _SEARCH_ACRONYMS.get(search_term.upper(), search_term)
     client = get_client()
     try:
-        results = await asyncio.to_thread(client.multi_search, name=effective_query)
-        return results
+        results, acronym_hits = await asyncio.gather(
+            asyncio.to_thread(client.multi_search, name=search_term),
+            resolve_club_acronym(search_term),
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erreur de recherche: {e}")
+    return _merge_acronym_hits(results, acronym_hits, search_term)
+
+
+def _merge_acronym_hits(results: Any, acronym_hits: list[dict], term: str) -> Any:
+    """Ajoute aux organismes les clubs trouvés par sigle (ex: JAV -> Jeanne d'Arc de Vichy).
+
+    Ordre : noms contenant le terme tel quel, puis clubs résolus par sigle, puis le reste.
+    """
+    if not acronym_hits or not results:
+        return results
+    for result in results:
+        is_dict = isinstance(result, dict)
+        index_uid = result.get("index_uid") if is_dict else result.index_uid
+        if not str(index_uid or "").endswith("organismes"):
+            continue
+        hits = list((result.get("hits") if is_dict else result.hits) or [])
+
+        def field(h: Any, name: str, attr: str) -> str:
+            value = h.get(name) if isinstance(h, dict) else getattr(h, attr, None)
+            return str(value or "")
+
+        word = re.compile(rf"\b{re.escape(term.strip())}\b", re.IGNORECASE)
+        literal = [
+            h
+            for h in hits
+            if word.search(
+                field(h, "nom", "nom") + " " + field(h, "nomClubPro", "nom_club_pro")
+            )
+        ]
+        seen = {field(h, "id", "id") for h in hits}
+        extra = [
+            raw if is_dict else OrganismesHit.from_dict(raw)
+            for raw in acronym_hits
+            if str(raw.get("id")) not in seen
+        ]
+        merged = literal + extra + [h for h in hits if h not in literal]
+        if is_dict:
+            result["hits"] = merged
+        else:
+            result.hits = merged
+            result.estimated_total_hits = max(
+                result.estimated_total_hits or 0, len(merged)
+            )
+    return results
 
 
 def _meili_hit_to_match_card(

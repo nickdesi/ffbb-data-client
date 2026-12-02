@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Recherche par sigle de club** (`/api/v1/search`) : suppression des alias codés en dur qui cassaient certaines recherches (`ASVEL` → « LDLC ASVEL » ne renvoyait rien). Les sigles sont désormais résolus à partir des initiales des noms officiels FFBB (`JAV` → Jeanne d'Arc de Vichy, `SCBA`, `SQBB`, `EBPLO`, `J.L.B`…), via un index construit depuis Meilisearch et rafraîchi toutes les 24 h (`helpers/club_acronyms.py`).
+
 ## [2.4.41] - 2026-10-30
 
 ### Resilience & WAF Bypass (Mobile App Discovery)
