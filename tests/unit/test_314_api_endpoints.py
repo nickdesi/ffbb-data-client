@@ -292,7 +292,12 @@ async def test_club_matches_meilisearch_fallback_is_exact():
         "joue": True,
         "idPoule": {"id": "200000003058530", "nom": "Poule A"},
         "competitionId": {"nom": "Départementale masculine U15 - Division 10"},
-        "salle": {"libelle": "GYMNASE LOUIS THEVENET - SALLE 1"},
+        "salle": {
+            "libelle": "GYMNASE LOUIS THEVENET - SALLE 1",
+            "adresse": "45 RUE DE CHATEAUDUN",
+            "adresseComplement": "",
+            "cartographie": {"ville": "Clermont-Ferrand", "codePostal": "63000"},
+        },
     }
     search = AsyncMock(return_value=[hit])
     with (
@@ -309,7 +314,9 @@ async def test_club_matches_meilisearch_fallback_is_exact():
     assert match["isHome"] is False
     assert (match["scoreLocal"], match["scoreOpponent"]) == (111, 52)
     assert match["competition"] == "Départementale masculine U15 - Division 10"
-    assert match["location"] == "GYMNASE LOUIS THEVENET - SALLE 1"
+    assert match["location"] == (
+        "GYMNASE LOUIS THEVENET - SALLE 1, 45 RUE DE CHATEAUDUN, 63000 Clermont-Ferrand"
+    )
 
 
 @pytest.mark.asyncio

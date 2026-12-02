@@ -1038,6 +1038,23 @@ def _merge_acronym_hits(results: Any, acronym_hits: list[dict], term: str) -> An
     return results
 
 
+def _meili_salle_location(salle: Any) -> str:
+    """Formate la salle d'un hit Meilisearch en « Nom, Rue, CP Ville »."""
+    if not isinstance(salle, dict):
+        return ""
+    carto = salle.get("cartographie") or {}
+    if not isinstance(carto, dict):
+        carto = {}
+    cp_ville = f"{carto.get('codePostal') or ''} {carto.get('ville') or ''}".strip()
+    parts = [
+        str(salle.get("libelle") or salle.get("nom") or "").strip(),
+        str(salle.get("adresse") or "").strip(),
+        str(salle.get("adresseComplement") or "").strip(),
+        cp_ville,
+    ]
+    return ", ".join(p for p in parts if p)
+
+
 def _meili_hit_to_match_card(
     hm: dict[str, Any], club_code: str, club_logo_url: str | None
 ) -> dict[str, Any]:
@@ -1069,7 +1086,7 @@ def _meili_hit_to_match_card(
         "date": format_french_date(d_iso) if d_iso else "",
         "dateISO": d_iso,
         "time": dt_r[11:16],
-        "location": (hm.get("salle") or {}).get("libelle", "") or "",
+        "location": _meili_salle_location(hm.get("salle")),
         "isHome": is_h,
         "competition": (hm.get("competitionId") or {}).get("nom", "") or "",
         "poule": p_obj.get("nom", "") or "",
