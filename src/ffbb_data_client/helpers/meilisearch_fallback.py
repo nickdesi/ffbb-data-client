@@ -322,6 +322,11 @@ async def _ensure_poule_competition_cached(pid: str) -> tuple[str, str] | None:
                     register_poule_competition(p["id"], cid, p.get("nom") or "")
         if comps:
             _POULE_COMP_INDEX_BUILT_AT = time.monotonic()
+    hit = _POULE_TO_COMP_CACHE.get(pid)
+    if hit:
+        return hit
+    # Phase 2/3 poules may not appear in ffbbserver_competitions yet; populate from rencontres index.
+    await _get_rencontres_meta_index()
     return _POULE_TO_COMP_CACHE.get(pid)
 
 
@@ -960,6 +965,7 @@ async def _get_rencontres_meta_index() -> dict[str, tuple[str, Any]]:
                             "id",
                             "competitionId.id",
                             "date_rencontre_timestamp",
+                            "idPoule",
                         ],
                     },
                 )
@@ -979,6 +985,13 @@ async def _get_rencontres_meta_index() -> dict[str, tuple[str, Any]]:
                     else str(comp_obj or "").strip()
                 )
                 by_id[rid] = (cid, doc.get("date_rencontre_timestamp"))
+                p_obj = doc.get("idPoule")
+                if isinstance(p_obj, dict) and p_obj.get("id") and cid:
+                    pid_str = str(p_obj["id"]).strip()
+                    if pid_str not in _POULE_TO_COMP_CACHE:
+                        register_poule_competition(
+                            pid_str, cid, str(p_obj.get("nom") or "")
+                        )
         if by_id:
             _RENCONTRES_META_BY_ID = by_id
             _RENCONTRES_BUILT_AT = time.monotonic()

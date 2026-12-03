@@ -598,22 +598,27 @@ async def test_club_matches_meilisearch_team_filter():
 async def test_poule_cold_lookup_resolves_hours_and_salle():
     from ffbb_data_client.helpers.meilisearch_fallback import (
         clear_poule_competition_cache,
+        clear_rencontres_cache,
         poule_from_meilisearch,
     )
     from ffbb_data_client.helpers.poule_archive import _merge_payload
 
     clear_poule_competition_cache()
+    clear_rencontres_cache()
 
     async def fake_search(index: str, body: dict):
         if index == "ffbbserver_competitions":
-            return [
-                {
-                    "id": "200000002901288",
-                    "nom": "Départementale masculine U18 - Phase 2",
-                    "poules": [{"id": "200000003062744", "nom": "Poule INTER 2"}],
-                }
-            ]
+            return []
         if index == "ffbbserver_rencontres":
+            if "attributesToRetrieve" in body:
+                return [
+                    {
+                        "id": "200000014897438",
+                        "competitionId": {"id": "200000002901288"},
+                        "date_rencontre_timestamp": 1796560200000,
+                        "idPoule": {"id": "200000003062744", "nom": "Poule INTER 2"},
+                    }
+                ]
             return [
                 {
                     "id": "200000014897438",
@@ -684,6 +689,7 @@ async def test_poule_cold_lookup_resolves_hours_and_salle():
         assert merged["resultatEquipe2"] == "75"
     finally:
         clear_poule_competition_cache()
+        clear_rencontres_cache()
 
 
 @pytest.mark.asyncio
