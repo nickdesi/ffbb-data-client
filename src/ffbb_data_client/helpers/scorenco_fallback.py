@@ -15,6 +15,7 @@ import re
 import time
 import unicodedata
 from datetime import datetime, timedelta
+from difflib import SequenceMatcher
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -32,6 +33,49 @@ _HEADERS = {
 }
 _POULE_URL_RE = re.compile(r"[?&]poule=(\d+)")
 _CLUB_NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
+_TRAILING_NUM_RE = re.compile(r"(?:^|\s|-)0*(\d{1,2})$")
+_AGE_TOKEN_RE = re.compile(r"^U\d{1,2}$")
+# Mots trop génériques pour identifier une équipe (les comparer créerait des faux positifs)
+_STOP_TOKENS = frozenset(
+    {
+        "AMICALE",
+        "ASSOCIATION",
+        "BASKET",
+        "BASKETBALL",
+        "CLUB",
+        "CTC",
+        "DE",
+        "DES",
+        "DU",
+        "ENT",
+        "ENTENTE",
+        "EQUIPE",
+        "ET",
+        "FEMININ",
+        "FEMININE",
+        "FEMININES",
+        "MASCULIN",
+        "MASCULINE",
+        "MASCULINS",
+        "MASCULINES",
+        "SENIOR",
+        "SENIORS",
+        "VETERAN",
+        "VETERANS",
+        "IE",
+        "JEUNESSE",
+        "LA",
+        "LE",
+        "LES",
+        "SECTION",
+        "SPORT",
+        "SPORTS",
+        "SPORTIF",
+        "SPORTIVE",
+        "TEAM",
+        "UNION",
+    }
+)
 
 _POULE_TTL_S = 900.0
 _POULE_STALE_RETRY_S = 300.0
@@ -84,7 +128,7 @@ query FfbbPouleByUrl($pat: String!) {
           score
           team_in_season {
             short_name
-            team { name club { id name } }
+            team { name club { id name department { code } } }
           }
         }
       }
@@ -108,11 +152,12 @@ query FfbbFindClub($name: String!) {
 """
 
 _QUERY_CLUB_EVENTS = """
-query FfbbClubEvents($clubId: Int!, $ds: timestamptz!, $de: timestamptz!) {
+query FfbbClubEvents($clubId: Int!, $ds: timestamptz!, $de: timestamptz!, $limit: Int!, $offset: Int!) {
   competitions_event_detail_by_club_id_between_dates(
     args: { id: $clubId, date_start: $ds, date_end: $de },
-    order_by: { date: asc, time: asc },
-    limit: 400
+    order_by: [{ date: asc }, { time: asc }, { id: asc }],
+    limit: $limit,
+    offset: $offset
   ) {
     id
     date
@@ -135,13 +180,31 @@ def _is_enabled() -> bool:
     return os.getenv("FFBB_ENABLE_SCORENCO", "1").lower() not in ("0", "false", "no")
 
 
+def _collapse_initials(text: str) -> str:
+    """Recolle les initiales séparées d'un sigle : ``C.S.S.G.`` → ``CSSG``, ``J.A.V`` → ``JAV``."""
+    out: list[str] = []
+    run: list[str] = []
+    for tok in text.split():
+        if len(tok) == 1 and tok.isalpha():
+            run.append(tok)
+            continue
+        if run:
+            out.append("".join(run))
+            run = []
+        out.append(tok)
+    if run:
+        out.append("".join(run))
+    return " ".join(out)
+
+
 def _norm_label(text: str) -> str:
     ascii_text = (
         unicodedata.normalize("NFKD", str(text or ""))
         .encode("ascii", "ignore")
         .decode("ascii")
     )
-    return _CLUB_NON_ALNUM_RE.sub(" ", ascii_text.upper()).strip()
+    normalized = _CLUB_NON_ALNUM_RE.sub(" ", ascii_text.upper()).strip()
+    return _collapse_initials(normalized)
 
 
 def teams_match(a: str, b: str) -> bool:
@@ -167,6 +230,118 @@ def teams_match(a: str, b: str) -> bool:
     return long[last_idx].startswith(short[last_idx]) or (
         len(short) == len(long) and short[last_idx].startswith(long[last_idx])
     )
+
+
+def _significant_tokens(name: str) -> set[str]:
+    """Tokens réellement discriminants d'un libellé d'équipe (hors mots génériques et chiffres)."""
+    return {
+        tok
+        for tok in _norm_label(name).split()
+        if len(tok) >= 3
+        and tok not in _STOP_TOKENS
+        and not tok.isdigit()
+        and not _AGE_TOKEN_RE.match(tok)
+    }
+
+
+def _numeric_suffix(name: str) -> str:
+    m = _TRAILING_NUM_RE.search(" ".join(str(name or "").upper().split()))
+    return str(int(m.group(1))) if m else ""
+
+
+def _base_without_suffix(name: str) -> str:
+    return _TRAILING_NUM_RE.sub("", _norm_label(name)).strip()
+
+
+def _common_prefix_len(a: str, b: str) -> int:
+    return next(
+        (i for i, (ca, cb) in enumerate(zip(a, b)) if ca != cb), min(len(a), len(b))
+    )
+
+
+def _token_prefix_hit(a: str, b: str) -> bool:
+    """Rapproche deux libellés par racine commune (ORCHIES ↔ ORCHESIEN, CLERMONT ↔ CLERMONTOIS).
+
+    Le préfixe commun doit être long (≥ 6) et couvrir l'essentiel du token le plus court,
+    pour éviter de rapprocher deux villes différentes qui commencent pareil.
+    """
+    for ta in _significant_tokens(a):
+        for tb in _significant_tokens(b):
+            if len(ta) < 6 or len(tb) < 6:
+                continue
+            common = _common_prefix_len(ta, tb)
+            if common >= 6 and common >= 0.7 * min(len(ta), len(tb)):
+                return True
+            # Variantes non préfixales : ORCHIES ↔ ORCHESIEN (I/E inversés).
+            if SequenceMatcher(None, ta, tb).ratio() >= 0.72:
+                return True
+    return False
+
+
+def _token_stem_hit(a: str, b: str) -> bool:
+    """Vrai si un token significatif est le radical exact de l'autre (JEUNESSE ⊂ JEUNESSES).
+
+    Contrairement à `_token_prefix_hit` (résolution club), pas de similarité floue :
+    ``EGUISHEIM`` et ``RUELISHEIM`` partagent un suffixe mais ne sont pas le même club.
+    """
+    for ta in _significant_tokens(a):
+        for tb in _significant_tokens(b):
+            short, long = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+            if len(short) >= 6 and long.startswith(short):
+                return True
+    return False
+
+
+def teams_numeric_conflict(a: str, b: str) -> bool:
+    """Vrai si les deux libellés ne diffèrent que par leur numéro d'équipe (``- 2`` / ``- 3``)."""
+    suf_a = _numeric_suffix(a)
+    suf_b = _numeric_suffix(b)
+    return bool(
+        suf_a
+        and suf_b
+        and suf_a != suf_b
+        and _base_without_suffix(a) == _base_without_suffix(b)
+    )
+
+
+def teams_match_loose(a: str, b: str) -> bool:
+    """Compare deux libellés d'équipe FFBB ↔ Score'n'co en tolérant les noms d'engagement.
+
+    La FFBB nomme parfois une équipe par son engagement (``IE - CTC NORD PUY DE DOME -
+    MOZAC VOLVIC BASKET``, ``JEANNE D'ARC DE VICHY - 2``) là où Score'n'co utilise le nom
+    court (``Mozac Volvic Basket U18``, ``JAV Vichy 3``). Un token significatif commun suffit,
+    sauf si les deux libellés ne diffèrent que par leur numéro d'équipe (``- 2`` / ``- 3``).
+    """
+    if teams_match(a, b):
+        return True
+    if teams_numeric_conflict(a, b):
+        return False
+    return bool(_significant_tokens(a) & _significant_tokens(b))
+
+
+def scorenco_season_bounds(now: datetime | None = None) -> datetime:
+    """Début de la saison FFBB en cours (1er septembre) pour interroger tout le calendrier."""
+    ref = now or datetime.now(_PARIS_TZ)
+    year = ref.year if ref.month >= 8 else ref.year - 1
+    return datetime(year, 9, 1, tzinfo=_PARIS_TZ)
+
+
+def scorenco_season_end(now: datetime | None = None) -> datetime:
+    """Fin de la saison FFBB en cours (30 juin suivant)."""
+    start = scorenco_season_bounds(now)
+    return start.replace(year=start.year + 1, month=6, day=30)
+
+
+def scorenco_club_window(now: datetime | None = None) -> tuple[str, str]:
+    """Fenêtre par défaut du calendrier club : 14 derniers jours → fin de saison.
+
+    On garde les rencontres passées récentes (comme avant) tout en publiant les horaires
+    confirmés jusqu'à la fin de la saison, sans attendre la fenêtre glissante Meilisearch.
+    """
+    ref = now or datetime.now(_PARIS_TZ)
+    ds = (ref - timedelta(days=14)).strftime("%Y-%m-%dT00:00:00Z")
+    de = scorenco_season_end(ref).strftime("%Y-%m-%dT23:59:59Z")
+    return ds, de
 
 
 def _get_semaphore() -> asyncio.Semaphore:
@@ -461,8 +636,15 @@ def _pick_club_candidate(
         d = c.get("department")
         return str(d.get("code") or "").strip() if isinstance(d, dict) else ""
 
+    def _same_words(c: dict[str, Any]) -> bool:
+        # « BEUVRAGES ASM » ↔ « ASM Beuvrages » : même mots, ordre différent.
+        words = _norm_label(str(c.get("name") or "")).split()
+        return bool(words) and sorted(words) == sorted(norm_target.split())
+
     exact = [
-        c for c in candidates if _norm_label(str(c.get("name") or "")) == norm_target
+        c
+        for c in candidates
+        if _norm_label(str(c.get("name") or "")) == norm_target or _same_words(c)
     ]
     if exact:
         if dept:
@@ -490,13 +672,26 @@ def _pick_club_candidate(
     return None
 
 
+def _club_search_patterns(clean_name: str) -> list[str]:
+    """Motifs progressifs : nom complet, tête d'engagement, puis token le plus discriminant."""
+    patterns = [clean_name]
+    head = clean_name.split(" - ", 1)[0].strip() if " - " in clean_name else clean_name
+    if head and head != clean_name and len(head) >= 5:
+        patterns.append(head)
+    tokens = sorted(_significant_tokens(head or clean_name), key=len, reverse=True)
+    if tokens and len(tokens[0]) >= 5:
+        patterns.append(tokens[0])
+    return list(dict.fromkeys(patterns))
+
+
 async def resolve_scorenco_club_id(
     club_name: str,
     postal_code: str = "",
     sample_poule_id: str = "",
     sample_team_name: str = "",
+    poule_ids: list[str] | tuple[str, ...] | None = None,
 ) -> int | None:
-    """Résout génériquement l'ID club Score'n'co à partir du nom FFBB (+ département / poule)."""
+    """Résout génériquement l'ID club Score'n'co à partir du nom FFBB (+ département / poules)."""
     if not _is_enabled():
         return None
     clean_name = " ".join(str(club_name or "").split())
@@ -506,19 +701,16 @@ async def resolve_scorenco_club_id(
     cache_key = (_norm_label(clean_name), dept)
     now = time.monotonic()
     cached = _CLUB_ID_CACHE.get(cache_key)
+    can_probe_poules = bool(sample_poule_id or poule_ids)
     if (
         cached
         and (now - cached[0]) < cached[2]
-        and (cached[1] is not None or not sample_poule_id)
+        and (cached[1] is not None or not can_probe_poules)
     ):
         return cached[1]
 
-    # 1. Recherche directe par nom (+ département)
-    patterns = [clean_name]
-    if " - " in clean_name:
-        head = clean_name.split(" - ", 1)[0].strip()
-        if len(head) >= 5:
-            patterns.append(f"%{head}%")
+    # 1. Recherche par motifs dégressifs (le libellé FFBB diffère souvent du nom Score'n'co)
+    patterns = [clean_name, *(f"%{p}%" for p in _club_search_patterns(clean_name)[1:])]
 
     club_id: int | None = None
     for pat in patterns:
@@ -534,34 +726,72 @@ async def resolve_scorenco_club_id(
         if club_id is not None:
             break
 
-    # 2. Fallback déterministe via une poule FFBB connue du club (exact, zéro ambiguïté)
-    if club_id is None and sample_poule_id and sample_team_name:
-        data = await _post_graphql(_QUERY_POULE, {"pat": f"%poule={sample_poule_id}%"})
-        target_team = _norm_label(sample_team_name)
+    # 2. Fallback déterministe via les poules FFBB connues du club (exact, zéro ambiguïté)
+    probe_poules = [p for p in [sample_poule_id, *(poule_ids or [])] if str(p).strip()]
+    target_label = sample_team_name or clean_name
+    target_team = _norm_label(target_label)
+    target_tokens = _significant_tokens(target_label or clean_name)
+    # Un club peut avoir des dizaines d'engagements : on borne les sondes pour rester rapide.
+    for probe_pid in list(dict.fromkeys(str(p).strip() for p in probe_poules))[:3]:
+        if club_id is not None:
+            break
+        data = await _post_graphql(_QUERY_POULE, {"pat": f"%poule={probe_pid}%"})
         for comp in (data or {}).get("competitions_competition") or []:
-            if extract_poule_id_from_fede_url(comp.get("fede_url")) != sample_poule_id:
+            if extract_poule_id_from_fede_url(comp.get("fede_url")) != probe_pid:
                 continue
+            scores: dict[int, int] = {}
             for rnd in comp.get("rounds") or []:
                 for ev in rnd.get("events") or []:
                     for pt in ev.get("playing_teams") or []:
                         tis = pt.get("team_in_season") or {}
                         team = tis.get("team") or {} if isinstance(tis, dict) else {}
                         club = team.get("club") or {} if isinstance(team, dict) else {}
-                        cname = _norm_label(str(club.get("name") or ""))
-                        tname = _norm_label(str(team.get("name") or ""))
                         cid_val = club.get("id") if isinstance(club, dict) else None
-                        if cid_val and (
-                            (cname and (cname in target_team or target_team in cname))
-                            or (
-                                tname and (tname in target_team or target_team in tname)
+                        if not cid_val:
+                            continue
+                        cname = str(club.get("name") or "")
+                        tname = str(team.get("name") or "")
+                        if dept:
+                            club_dept = str(
+                                (club.get("department") or {}).get("code") or ""
+                                if isinstance(club.get("department"), dict)
+                                else ""
                             )
+                            if club_dept and club_dept != dept:
+                                continue
+                        norm_cname = _norm_label(cname)
+                        norm_tname = _norm_label(tname)
+                        shared = len(
+                            target_tokens
+                            & (
+                                _significant_tokens(norm_cname)
+                                | _significant_tokens(norm_tname)
+                            )
+                        )
+                        prefix_hit = _token_prefix_hit(
+                            target_label or clean_name, f"{cname} {tname}"
+                        )
+                        if norm_cname and (
+                            norm_cname == target_team
+                            or norm_cname in target_team
+                            or target_team in norm_cname
                         ):
-                            club_id = int(cid_val)
-                            break
-                    if club_id is not None:
-                        break
-                if club_id is not None:
-                    break
+                            score = 8
+                        elif shared:
+                            # Deux tokens discriminants (GSOS + MANS) > un seul token de ville.
+                            score = 2 * shared + (1 if prefix_hit else 0)
+                        elif prefix_hit:
+                            score = 1
+                        else:
+                            continue
+                        key = int(cid_val)
+                        scores[key] = max(scores.get(key, 0), score)
+            if not scores:
+                continue
+            best = max(scores.values())
+            winners = [cid for cid, sc in scores.items() if sc == best]
+            if len(winners) == 1:
+                club_id = winners[0]
 
     ttl = _CLUB_ID_TTL_S if club_id is not None else _CLUB_ID_NEG_TTL_S
     _CLUB_ID_CACHE[cache_key] = (time.monotonic(), club_id, ttl)
@@ -571,23 +801,51 @@ async def resolve_scorenco_club_id(
 async def _fetch_club_events_uncached(
     sc_club_id: int, ds: str, de: str, stale_fallback: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    data = await _post_graphql(
-        _QUERY_CLUB_EVENTS,
-        {"clubId": sc_club_id, "ds": ds, "de": de},
-    )
-    if not data:
-        if stale_fallback:
+    events: list[dict[str, Any]] = []
+    page_size = 400
+    complete = True
+    for page in range(3):
+        data = await _post_graphql(
+            _QUERY_CLUB_EVENTS,
+            {
+                "clubId": sc_club_id,
+                "ds": ds,
+                "de": de,
+                "limit": page_size,
+                "offset": page * page_size,
+            },
+        )
+        if not data:
+            complete = False
+            break
+        page_events = [
+            ev
+            for ev in (
+                data.get("competitions_event_detail_by_club_id_between_dates") or []
+            )
+            if isinstance(ev, dict)
+        ]
+        seen_ids = {str(ev.get("id")) for ev in events}
+        events.extend(ev for ev in page_events if str(ev.get("id")) not in seen_ids)
+        if len(page_events) < page_size:
+            break
+    else:
+        # Trois pages pleines : résultat potentiellement tronqué.
+        complete = False
+
+    if not complete:
+        # Un échec/troncature ne doit jamais faire régresser un cache complet existant.
+        if stale_fallback and len(stale_fallback) > len(events):
+            return stale_fallback
+        if not events:
             _CLUB_EVENTS_CACHE[(sc_club_id, ds, de)] = (
                 time.monotonic(),
-                stale_fallback,
+                [],
                 _POULE_STALE_RETRY_S,
             )
-        return stale_fallback
-    events = [
-        ev
-        for ev in (data.get("competitions_event_detail_by_club_id_between_dates") or [])
-        if isinstance(ev, dict)
-    ]
+            return []
+        return events
+
     _CLUB_EVENTS_CACHE[(sc_club_id, ds, de)] = (
         time.monotonic(),
         events,
@@ -603,8 +861,14 @@ async def fetch_scorenco_club_events(
     sample_team_name: str = "",
     date_start: str | None = None,
     date_end: str | None = None,
+    poule_ids: list[str] | tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
-    """Récupère les événements Score'n'co d'un club FFBB (toutes équipes, hors fenêtre J+7)."""
+    """Récupère les événements Score'n'co d'un club FFBB (horaires confirmés à l'avance).
+
+    Sans bornes explicites, interroge de J-14 à la fin de la saison (30 juin) : Score'n'co
+    publie les calendriers et horaires validés bien avant la fenêtre glissante Meilisearch
+    (~J+7), sans élargir la fenêtre passée du contrat existant.
+    """
     if not _is_enabled():
         return []
     sc_club_id = await resolve_scorenco_club_id(
@@ -612,13 +876,14 @@ async def fetch_scorenco_club_events(
         postal_code=postal_code,
         sample_poule_id=sample_poule_id,
         sample_team_name=sample_team_name,
+        poule_ids=poule_ids,
     )
     if sc_club_id is None:
         return []
 
-    now_dt = datetime.now(_PARIS_TZ)
-    ds = date_start or (now_dt - timedelta(days=14)).strftime("%Y-%m-%dT00:00:00Z")
-    de = date_end or (now_dt + timedelta(days=90)).strftime("%Y-%m-%dT23:59:59Z")
+    default_ds, default_de = scorenco_club_window()
+    ds = date_start or default_ds
+    de = date_end or default_de
 
     key = (sc_club_id, ds, de)
     now = time.monotonic()

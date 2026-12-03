@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Horaires FFBB disponibles à l'avance et confirmés** (`/api/v1/poule/{id}`, `/api/v1/club/{id}/matches`) : le calendrier Score'n'co (partenaire FFBB) est désormais interrogé de J-14 à la fin de la saison, avec pagination (> 400 rencontres), au lieu de la seule fenêtre glissante Meilisearch (~J+7). Les clubs dont le libellé FFBB diffère du nom Score'n'co sont résolus via leurs poules d'engagement (`ORCHESIEN B C` → `BC Orchies`), et les rencontres déjà connues hors fenêtre remontent avec leur horaire et leur salle (ex. J6 2026-12-12 18:00, 2027-01-17 09:00).
+- **Doublons FFBB ↔ Score'n'co dans `/api/v1/poule/{id}`** : les libellés d'engagement FFBB (`IE - CTC NORD PUY DE DOME - MOZAC VOLVIC BASKET`, `JEANNE D'ARC DE VICHY - 2`, `LE MANS C.S.S.G. - 3`) sont maintenant rapprochés des noms courts Score'n'co (sigles recollés, tokens discriminants, garde sur les numéros d'équipe). Fini les rencontres dupliquées à `T00:00:00` sans horaire ; l'identifiant officiel FFBB est conservé et enrichi.
+- **Résolution club Score'n'co** : cache négatif corrigé (une résolution par poules d'engagement reste possible après un premier échec par nom), et un échec/troncature de pagination ne remplace plus un cache complet par un résultat partiel.
+- **Test CI** `test_poule_unavailable_is_flagged_and_not_cached` : isolation Meilisearch (le test interrogeait le vrai index au lieu de mocker le fallback), qui échouait sur `degraded` absent.
 - **Recherche par sigle de club** (`/api/v1/search`) : suppression des alias codés en dur qui cassaient certaines recherches (`ASVEL` → « LDLC ASVEL » ne renvoyait rien). Les sigles sont désormais résolus à partir des initiales des noms officiels FFBB (`JAV` → Jeanne d'Arc de Vichy, `SCBA`, `SQBB`, `EBPLO`, `J.L.B`…), via un index construit depuis Meilisearch et rafraîchi toutes les 24 h (`helpers/club_acronyms.py`).
 
 ## [2.4.41] - 2026-10-30

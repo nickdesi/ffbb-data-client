@@ -702,7 +702,13 @@ async def test_poule_unavailable_is_flagged_and_not_cached():
     mock_client = MagicMock()
     mock_client.get_poule_async = AsyncMock(side_effect=RuntimeError("blocked"))
 
-    with patch("ffbb_data_client.api.get_client", return_value=mock_client):
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.poule_from_meilisearch",
+            AsyncMock(return_value=None),
+        ),
+    ):
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             for path in ("/api/v1/poule/42", "/api/v1/poule/42/classement"):
                 r = await ac.get(path)

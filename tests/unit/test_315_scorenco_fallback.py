@@ -787,3 +787,138 @@ async def test_scorenco_edge_branches_and_singleflight():
     assert len(p1) == 1 and p1 == p2
     assert len(c1) == 1 and c1 == c2
     assert m_gql.await_count == 2
+
+
+def test_teams_match_loose_reconciles_ffbb_engagement_labels():
+    # La FFBB nomme par engagement, Score'n'co par nom court : même rencontre.
+    assert sc.teams_match_loose(
+        "IE - CTC NORD PUY DE DOME - MOZAC VOLVIC BASKET", "Mozac Volvic Basket U18"
+    )
+    assert sc.teams_match_loose("JEANNE D'ARC DE VICHY - 2", "JAV Vichy 3")
+    assert sc.teams_match_loose("AL AUBIERE", "AL Aubière Basket U18")
+    # Deux équipes distinctes du même club ne doivent jamais fusionner.
+    assert not sc.teams_match_loose("CLUB X - 2", "CLUB X - 3")
+    # Aucun token discriminant commun.
+    assert not sc.teams_match_loose("GERZAT BASKET", "MOZAC VOLVIC BASKET U18")
+
+
+def test_scorenco_season_bounds_cover_full_season():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    paris = ZoneInfo("Europe/Paris")
+    hiver = datetime(2026, 12, 3, tzinfo=paris)
+    assert sc.scorenco_season_bounds(hiver).date().isoformat() == "2026-09-01"
+    assert sc.scorenco_season_end(hiver).date().isoformat() == "2027-06-30"
+
+    printemps = datetime(2026, 3, 15, tzinfo=paris)
+    assert sc.scorenco_season_bounds(printemps).date().isoformat() == "2025-09-01"
+    assert sc.scorenco_season_end(printemps).date().isoformat() == "2026-06-30"
+
+
+def test_club_search_patterns_fall_back_to_longest_token():
+    patterns = sc._club_search_patterns("ORCHESIEN B C")
+    assert "ORCHESIEN B C" in patterns
+    assert "ORCHESIEN" in patterns
+    assert sc._club_search_patterns("JAV VICHY") == ["JAV VICHY", "VICHY"]
+
+
+def test_merge_poule_rencontres_dedupes_scorenco_and_ffbb_labels():
+    rencontres = [
+        {
+            "id": "200000014897437",
+            "numeroJournee": "6",
+            "nomEquipe1": "AL AUBIERE",
+            "nomEquipe2": "IE - CTC NORD PUY DE DOME - MOZAC VOLVIC BASKET",
+            "date_rencontre": "2026-12-13T00:00:00",
+            "horaire": "",
+            "salle": None,
+            "location": "COMPLEXE SPORTIF GIDON, 12 RUE DU MONT MOUCHET, 63170 Aubière",
+            "joue": 0,
+        }
+    ]
+    scorenco = [
+        {
+            "id": "sc_200000003062744_15936689",
+            "numeroJournee": "6",
+            "nomEquipe1": "AL Aubière Basket U18",
+            "nomEquipe2": "Mozac Volvic Basket U18",
+            "date_rencontre": "2026-12-13T11:30:00",
+            "horaire": "11:30",
+            "salle": {"libelle": "COMPLEXE SPORTIF GIDON"},
+            "location": "COMPLEXE SPORTIF GIDON Avenue du Mont-Mouchet 63170 Aubière",
+            "joue": 0,
+        }
+    ]
+
+    mf._merge_poule_rencontres(rencontres, scorenco)
+
+    assert len(rencontres) == 1
+    merged = rencontres[0]
+    assert merged["id"] == "200000014897437"  # l'identifiant officiel FFBB est conservé
+    assert merged["date_rencontre"] == "2026-12-13T11:30:00"
+    assert merged["horaire"] == "11:30"
+    assert merged["salle"] == {"libelle": "COMPLEXE SPORTIF GIDON"}
+
+
+def test_merge_scorenco_club_events_fills_hour_on_engagement_label():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    matches = [
+        {
+            "ffbbMatchId": "200000014898404",
+            "team": "JEANNE D'ARC DE VICHY - 2",
+            "opponent": "ROYAT ORCINES CLUB BASKET BALL",
+            "dateISO": "2026-12-12",
+            "time": "00:00",
+            "location": "",
+            "isHome": True,
+            "pouleId": "200000003062694",
+            "poule": "Poule HAUTE 1",
+            "competition": "Départementale masculine U13",
+        }
+    ]
+    event = {
+        "id": 15936057,
+        "date": "2026-12-12",
+        "time": "2026-12-12T15:00:00+00:00",
+        "status": "to_come",
+        "round": {"rank": 6, "name": "6ème journée"},
+        "competition": {
+            "id": 1287734,
+            "name": "DMU13",
+            "fede_url": "https://competitions.ffbb.com/ligues/0063/competitions/dmu13?phase=1&poule=200000003062694",
+            "pool": "Poule HAUTE 1",
+        },
+        "place": {
+            "name": "GYMNASE PIERRE COULON B",
+            "address": "Pont de l'Europe",
+            "postal_code": "03700",
+            "city": {"name": "Bellerive-sur-Allier"},
+        },
+        "teams": [
+            {
+                "role": "home",
+                "is_team_of_club": 1,
+                "name_in_club": "U13 M2",
+                "name_in_competition": "JAV Vichy 3",
+                "score": None,
+            },
+            {
+                "role": "away",
+                "is_team_of_club": 0,
+                "name_in_club": "",
+                "name_in_competition": "Royat Orcines Club Basket Ball U13",
+                "score": None,
+            },
+        ],
+    }
+
+    changed = _merge_scorenco_club_events(
+        matches, [event], "JEANNE D'ARC DE VICHY", None
+    )
+
+    assert changed is True
+    assert len(matches) == 1
+    assert matches[0]["time"] == "16:00"
+    assert "Bellerive" in matches[0]["location"]

@@ -41,9 +41,11 @@ from .helpers.normalization import parse_categorie
 from .helpers.scorenco_fallback import (
     extract_poule_id_from_fede_url,
     fetch_scorenco_club_events,
+    scorenco_club_window,
     scorenco_place_to_salle,
     scorenco_time_to_paris,
     teams_match,
+    teams_match_loose,
 )
 from .models.organismes_hit import OrganismesHit
 from .models.query_fields_manager import QueryFieldsManager
@@ -1205,6 +1207,11 @@ def _merge_scorenco_club_events(
             meta.get("team")
             or (f"{club_name} - {name_in_club}" if name_in_club else club_name)
         )
+        # Libellé Score'n'co de NOTRE équipe : sert à ne pas enrichir la mauvaise carte
+        # quand un club aligne plusieurs équipes le même jour dans la même poule.
+        our_label = str(
+            our_t.get("name_in_competition") or name_in_club or club_name
+        ).strip()
         opp_name = str(
             opp_t.get("name_in_competition") or opp_t.get("name_in_club") or ""
         ).strip()
@@ -1225,23 +1232,45 @@ def _merge_scorenco_club_events(
             ev.get("status") == "finish" and s1_int is not None and s2_int is not None
         )
 
-        existing = next(
-            (
-                m
-                for m in matches_list
-                if m.get("dateISO") == d_iso
-                and (not pid or not m.get("pouleId") or m.get("pouleId") == pid)
-                and (
-                    teams_match(str(m.get("opponent") or ""), opp_name)
-                    or (
-                        bool(pid)
-                        and m.get("pouleId") == pid
-                        and teams_match(str(m.get("team") or ""), team_label)
-                    )
-                )
-            ),
-            None,
+        def _card_score(card: dict[str, Any]) -> int:
+            card_team = str(card.get("team") or "")
+            card_opp = str(card.get("opponent") or "")
+            ours = (
+                2
+                if teams_match(card_team, our_label)
+                else (1 if teams_match_loose(card_team, our_label) else 0)
+            )
+            opp = (
+                2
+                if teams_match(card_opp, opp_name)
+                else (1 if teams_match_loose(card_opp, opp_name) else 0)
+            )
+            return ours + opp if ours and opp else 0
+
+        same_day = [
+            card
+            for card in matches_list
+            if card.get("dateISO") == d_iso
+            and (not pid or not card.get("pouleId") or card.get("pouleId") == pid)
+        ]
+        scored_cards = sorted(
+            ((_card_score(card), card) for card in same_day),
+            key=lambda pair: pair[0],
+            reverse=True,
         )
+        existing: dict[str, Any] | None = None
+        if scored_cards and scored_cards[0][0] > 0:
+            if len(scored_cards) == 1 or scored_cards[0][0] > scored_cards[1][0]:
+                existing = scored_cards[0][1]
+        if existing is None:
+            # Repli : une seule carte ce jour-là dans la poule avec le même adversaire.
+            same_opponent = [
+                card
+                for card in same_day
+                if teams_match_loose(str(card.get("opponent") or ""), opp_name)
+            ]
+            if len(same_opponent) == 1:
+                existing = same_opponent[0]
         if existing is not None:
             if str(existing.get("time") or "") in ("", "00:00") and sc_hhmm:
                 existing["time"] = sc_hhmm
@@ -1386,6 +1415,8 @@ async def get_club_matches(
     avec détection domicile/extérieur, calcul des équipes, salles résolues avec adresse exacte et logos officiels.
 
     `date_from` / `date_to` restreignent la période (bornes incluses) avant la pagination.
+    Sans filtre, la fenêtre par défaut va de J-14 à la fin de la saison (30 juin) et inclut
+    les horaires confirmés Score'n'co, publiés avant la fenêtre glissante Meilisearch.
     """
     if date_from and date_to and date_from > date_to:
         raise HTTPException(
@@ -1422,8 +1453,18 @@ async def get_club_matches(
             if isinstance(commune_obj, dict)
             else ""
         )
-        sc_ds = f"{date_from.isoformat()}T00:00:00Z" if date_from else None
-        sc_de = f"{date_to.isoformat()}T23:59:59Z" if date_to else None
+        # Sans filtre de dates, on garde la fenêtre passée du contrat (J-14) mais on étend
+        # l'horizon à la fin de la saison : Score'n'co publie les horaires validés bien avant
+        # l'entrée des rencontres dans la fenêtre glissante Meilisearch (~J+7).
+        default_ds, default_de = scorenco_club_window()
+        sc_ds = f"{date_from.isoformat()}T00:00:00Z" if date_from else default_ds
+        sc_de = f"{date_to.isoformat()}T23:59:59Z" if date_to else default_de
+        sc_poule_ids = [
+            str((e.get("idPoule") or {}).get("id") or "")
+            for e in (org_hit.get("engagements") or [])
+            if isinstance(e, dict)
+        ]
+        sc_poule_ids = [p for p in dict.fromkeys(sc_poule_ids) if p]
 
         matches_list: list[dict[str, Any]] = []
         sc_events: list[dict[str, Any]] = []
@@ -1434,6 +1475,7 @@ async def get_club_matches(
                 postal_code=postal_code,
                 date_start=sc_ds,
                 date_end=sc_de,
+                poule_ids=sc_poule_ids,
             )
             gather_res = await asyncio.gather(
                 meili_task, sc_task, return_exceptions=True
@@ -1455,6 +1497,7 @@ async def get_club_matches(
                 postal_code=postal_code,
                 date_start=sc_ds,
                 date_end=sc_de,
+                poule_ids=sc_poule_ids,
             )
 
         if not sc_events and matches_list:
@@ -1467,6 +1510,7 @@ async def get_club_matches(
                     sample_team_name=str(first_m.get("team") or ""),
                     date_start=sc_ds,
                     date_end=sc_de,
+                    poule_ids=sc_poule_ids,
                 )
 
         sc_enriched = _merge_scorenco_club_events(

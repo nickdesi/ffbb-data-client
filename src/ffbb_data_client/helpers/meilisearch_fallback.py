@@ -30,7 +30,13 @@ from .poule_archive import (
     load_archived_rencontre_by_id,
     load_archived_rencontres,
 )
-from .scorenco_fallback import fetch_scorenco_poule_rencontres, teams_match
+from .scorenco_fallback import (
+    _significant_tokens,
+    _token_stem_hit,
+    fetch_scorenco_poule_rencontres,
+    teams_match,
+    teams_numeric_conflict,
+)
 
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
 _POULE_COMP_INDEX_BUILT_AT = 0.0
@@ -454,6 +460,67 @@ async def _resolve_sportsregions_salles(items: list[dict[str, Any]]) -> None:
                 m["location"] = _format_salle_location(salle_doc)
 
 
+def _shared_token_count(a: str, b: str) -> int:
+    return len(_significant_tokens(a) & _significant_tokens(b))
+
+
+def _same_calendar_day(a: Any, b: Any) -> bool:
+    day_a = str(a or "")[:10]
+    day_b = str(b or "")[:10]
+    return bool(day_a and day_b and day_a == day_b and day_a != "1970-01-01")
+
+
+# Seuil de fusion : une date identique (0,5) + deux côtés reconnus (2 chacun) + au moins
+# un côté fort (3) ⇒ 5,5. Deux équipes distinctes du même club plafonnent à 3,5.
+_FIXTURE_MERGE_THRESHOLD = 5.0
+
+
+def _fixture_hour(item: dict[str, Any]) -> str:
+    dt = str(item.get("date_rencontre") or "")
+    return dt[11:16] if len(dt) >= 16 else ""
+
+
+def _side_score(a: str, b: str) -> float:
+    """Score de reconnaissance d'une équipe FFBB ↔ Score'n'co (0 si rien de commun)."""
+    if teams_match(a, b):
+        return 3.0
+    shared = _shared_token_count(a, b)
+    stem_hit = _token_stem_hit(a, b)
+    if shared >= 2:
+        return 3.0
+    if shared == 1:
+        return 2.5 if stem_hit else 2.0
+    return 2.0 if stem_hit else 0.0
+
+
+def _fixture_score(cand: dict[str, Any], inc: dict[str, Any]) -> float:
+    """Similarité globale de deux rencontres : date, heure et les DEUX équipes.
+
+    Corrige les faux négatifs de l'ancienne règle binaire (pluriels, sigles coupés,
+    numérotation FFBB ≠ Score'n'co) tout en séparant deux rencontres distinctes de la
+    même journée (seul un côté matche → score ≤ 3,5 < seuil).
+    """
+    if not _same_calendar_day(cand.get("date_rencontre"), inc.get("date_rencontre")):
+        return 0.0
+    c1 = str(cand.get("nomEquipe1") or "")
+    c2 = str(cand.get("nomEquipe2") or "")
+    i1 = str(inc.get("nomEquipe1") or "")
+    i2 = str(inc.get("nomEquipe2") or "")
+    # Deux équipes distinctes du même club face aux mêmes adversaires : ne jamais fusionner
+    # (perte silencieuse d'une rencontre). Un conflit d'un seul côté reste toléré (numérotation
+    # FFBB ≠ Score'n'co sur une même équipe).
+    if teams_numeric_conflict(c1, i1) and teams_numeric_conflict(c2, i2):
+        return 0.0
+    score = 0.5 + _side_score(c1, i1) + _side_score(c2, i2)
+    hour_a, hour_b = _fixture_hour(cand), _fixture_hour(inc)
+    if hour_a and hour_a == hour_b and hour_a != "00:00":
+        score += 0.5
+    reversed_score = 0.5 + _side_score(c1, i2) + _side_score(c2, i1)
+    if reversed_score > score:
+        return reversed_score - 0.5
+    return score
+
+
 def _merge_poule_rencontres(
     rencontres: list[dict[str, Any]], incoming: list[dict[str, Any]]
 ) -> None:
@@ -485,6 +552,29 @@ def _merge_poule_rencontres(
                 ):
                     existing = cand
                     break
+        if existing is None:
+            # Repli : même journée connue + même date + score de similarité des deux côtés.
+            # On ne fusionne que si le meilleur candidat est nettemement devant (pas d'ambiguïté).
+            pool = by_jour.get(jour) or [
+                m
+                for m in rencontres
+                if _same_calendar_day(
+                    m.get("date_rencontre"), inc.get("date_rencontre")
+                )
+            ]
+            best: dict[str, Any] | None = None
+            best_score = 0.0
+            ambiguous = False
+            for cand in pool:
+                cand_score = _fixture_score(cand, inc)
+                if cand_score < _FIXTURE_MERGE_THRESHOLD:
+                    continue
+                if cand_score > best_score + 0.25:
+                    best, best_score, ambiguous = cand, cand_score, False
+                elif cand is not best and abs(cand_score - best_score) <= 0.25:
+                    ambiguous = True
+            if best is not None and not ambiguous:
+                existing = best
         if existing is None:
             rencontres.append(inc)
             by_key[key] = inc
