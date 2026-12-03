@@ -227,3 +227,32 @@ def load_archived_rencontres(
         except Exception:
             continue
     return items
+
+
+def load_archived_rencontre_by_id(rencontre_id: str) -> dict[str, Any] | None:
+    """Retrouve une rencontre archivée par son identifiant FFBB."""
+    rid = str(rencontre_id).strip()
+    if not rid:
+        return None
+
+    with _LOCK:
+        conn = _get_connection()
+        if conn is None:
+            return None
+        try:
+            cur = conn.execute(
+                "SELECT payload_json FROM poule_rencontres WHERE payload_json LIKE ?",
+                (f'%"{rid}"%',),
+            )
+            rows = cur.fetchall()
+        except Exception:
+            return None
+
+    for (raw_json,) in rows:
+        try:
+            obj = json.loads(raw_json)
+            if isinstance(obj, dict) and str(obj.get("id") or "").strip() == rid:
+                return obj
+        except Exception:
+            continue
+    return None

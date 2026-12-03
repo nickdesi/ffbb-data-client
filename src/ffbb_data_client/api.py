@@ -220,7 +220,7 @@ l'ensemble des données publiques de la **Fédération Française de BasketBall*
 - ⭐ **Code Source GitHub** : [`https://github.com/nickdesi/ffbb-data-client`](https://github.com/nickdesi/ffbb-data-client)
 - 📖 **Documentation Sphinx complète** : [`https://nickdesi.github.io/ffbb-data-client/`](https://nickdesi.github.io/ffbb-data-client/)
 """,
-    version="2.4.47",
+    version="2.4.48",
     contact={
         "name": "FFBB Data Client — Support & Open Data",
         "url": "https://github.com/nickdesi/ffbb-data-client/issues",
@@ -1135,6 +1135,36 @@ def _meili_hit_to_match_card(
     return card
 
 
+def _filter_club_matches(
+    matches_list: list[dict[str, Any]],
+    team: str | None,
+    date_from: date | None,
+    date_to: date | None,
+) -> list[dict[str, Any]]:
+    """Filtre par période et équipe, puis trie les matchs par date et heure."""
+    if date_from is not None or date_to is not None:
+        matches_list = [
+            m
+            for m in matches_list
+            if m.get("dateISO")
+            and (date_from is None or date.fromisoformat(m["dateISO"]) >= date_from)
+            and (date_to is None or date.fromisoformat(m["dateISO"]) <= date_to)
+        ]
+    if team and team != "ALL":
+        target_team = team.strip().upper()
+        matches_list = [
+            m
+            for m in matches_list
+            if target_team in str(m.get("team") or "").upper()
+            or target_team
+            in normalize_team_name(
+                str(m.get("team") or ""), str(m.get("competition") or "")
+            ).upper()
+        ]
+    matches_list.sort(key=lambda x: (x.get("dateISO", ""), x.get("time", "")))
+    return matches_list
+
+
 @app.get(
     "/api/v1/club/{organisme_id}/matches",
     operation_id="getClubMatches",
@@ -1225,13 +1255,7 @@ async def get_club_matches(
                 logger.warning("Meilisearch rencontres échoué: %s", exc)
             if matches_list:
                 response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
-        if has_date_filter:
-            matches_list = [
-                m
-                for m in matches_list
-                if m["dateISO"] and in_date_range(date.fromisoformat(m["dateISO"]))
-            ]
-        matches_list.sort(key=lambda x: (x.get("dateISO", ""), x.get("time", "")))
+        matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
         response.headers["Cache-Control"] = (
             "public, max-age=180, stale-while-revalidate=60"
         )
@@ -1814,14 +1838,7 @@ async def get_club_matches(
             # Index Meilisearch = fenêtre glissante, pas la saison complète.
             response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
 
-    if has_date_filter:
-        matches_list = [
-            m
-            for m in matches_list
-            if m["dateISO"] and in_date_range(date.fromisoformat(m["dateISO"]))
-        ]
-
-    matches_list.sort(key=lambda x: (x.get("dateISO", ""), x.get("time", "")))
+    matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
     response.headers["Cache-Control"] = "public, max-age=180, stale-while-revalidate=60"
 
     total_count = len(matches_list)
@@ -2124,11 +2141,26 @@ async def get_lives(response: Response):
     if type(client).__name__ == "FFBBDataClient" and os.getenv(
         "FFBB_ENABLE_DIRECTUS", "0"
     ).lower() not in ("1", "true", "yes"):
-        response.headers["Cache-Control"] = "no-store"
-        return []
+        from .helpers.meilisearch_fallback import lives_from_meilisearch
+
+        lives = await lives_from_meilisearch()
+        response.headers["Cache-Control"] = (
+            "public, max-age=30, stale-while-revalidate=15"
+        )
+        response.headers["X-FFBB-Data-Source"] = "meilisearch-lives"
+        return lives
     try:
         return await client.get_lives_async()
     except Exception as e:
+        if type(client).__name__ == "FFBBDataClient":
+            from .helpers.meilisearch_fallback import lives_from_meilisearch
+
+            lives = await lives_from_meilisearch()
+            response.headers["Cache-Control"] = (
+                "public, max-age=30, stale-while-revalidate=15"
+            )
+            response.headers["X-FFBB-Data-Source"] = "meilisearch-lives"
+            return lives
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -2146,6 +2178,7 @@ async def get_lives(response: Response):
     include_in_schema=False,
 )
 async def get_rencontre_detail(
+    response: Response,
     rencontre_id: str = PathParam(
         ...,
         description="ID FFBB de la rencontre (ex: '200000014753740')",
@@ -2154,6 +2187,21 @@ async def get_rencontre_detail(
 ):
     """Retourne la fiche détaillée d'un match officiel FFBB avec scores, salle résolue et détails des équipes."""
     client = get_client()
+    if type(client).__name__ == "FFBBDataClient" and os.getenv(
+        "FFBB_ENABLE_DIRECTUS", "0"
+    ).lower() not in ("1", "true", "yes"):
+        from .helpers.meilisearch_fallback import rencontre_from_meilisearch
+
+        match_hit = await rencontre_from_meilisearch(rencontre_id)
+        if not match_hit:
+            raise HTTPException(
+                status_code=404, detail=f"Rencontre {rencontre_id} introuvable."
+            )
+        response.headers["Cache-Control"] = (
+            "public, max-age=180, stale-while-revalidate=60"
+        )
+        response.headers["X-FFBB-Data-Source"] = "meilisearch-rencontre"
+        return match_hit
     try:
         match_data = await client.get_rencontre_async(rencontre_id)
         if not match_data:
@@ -2164,6 +2212,16 @@ async def get_rencontre_detail(
     except HTTPException:
         raise
     except Exception as e:
+        if type(client).__name__ == "FFBBDataClient":
+            from .helpers.meilisearch_fallback import rencontre_from_meilisearch
+
+            match_hit = await rencontre_from_meilisearch(rencontre_id)
+            if match_hit:
+                response.headers["Cache-Control"] = (
+                    "public, max-age=180, stale-while-revalidate=60"
+                )
+                response.headers["X-FFBB-Data-Source"] = "meilisearch-rencontre"
+                return match_hit
         raise HTTPException(status_code=500, detail=str(e))
 
 

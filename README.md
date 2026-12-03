@@ -40,13 +40,13 @@
 <!-- DISCOVERY_METRICS:END -->
 
 > [!NOTE]
-> **Architecture 100 % Meilisearch-First (`v2.4.47+`)** : Toutes les routes principales interrogent directement `https://meilisearch-prod.ffbb.app` (< 40 ms, sans WAF BunnyCDN). Directus (`api.ffbb.com` / `bo.ffbb.com`, souvent bloqué en 403 par BunnyCDN WAF) est désactivé par défaut (`FFBB_ENABLE_DIRECTUS=1` en opt-in pour les IP non bloquées, avec fallback Meilisearch automatique en cas de 403).
+> **Architecture 100 % Meilisearch-First (`v2.4.48+`)** : Toutes les routes principales interrogent directement `https://meilisearch-prod.ffbb.app` (< 40 ms, sans WAF BunnyCDN). Directus (`api.ffbb.com` / `bo.ffbb.com`, souvent bloqué en 403 par BunnyCDN WAF) est désactivé par défaut (`FFBB_ENABLE_DIRECTUS=1` en opt-in pour les IP non bloquées, avec fallback Meilisearch automatique en cas de 403).
 
 ---
 
 ## 🏆 Pourquoi choisir `ffbb-data-client` ?
 
-| Fonctionnalité | Ancien client (`ffbb-api-client`) | **`ffbb-data-client` (v2.4.47+)** |
+| Fonctionnalité | Ancien client (`ffbb-api-client`) | **`ffbb-data-client` (v2.4.48+)** |
 | :--- | :---: | :---: |
 | **Immunité WAF BunnyCDN** | ❌ Bloqué en 403 Forbidden (BunnyCDN) | ✅ **100 % Meilisearch-First (zéro appel Directus par défaut)** |
 | **Architecture Asynchrone Native** | ❌ 100% bloquant / synchrone | ✅ **Async native (`async/await` + `aiter`)** |

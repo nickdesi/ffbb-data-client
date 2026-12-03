@@ -377,6 +377,7 @@ async def test_salle_and_lives_endpoints_meilisearch_first_no_directus(monkeypat
     class FFBBDataClient:
         get_salle_async = AsyncMock(side_effect=AssertionError("Directus interdit"))
         get_lives_async = AsyncMock(side_effect=AssertionError("Directus interdit"))
+        get_rencontre_async = AsyncMock(side_effect=AssertionError("Directus interdit"))
 
     fake_client = FFBBDataClient()
     salle_doc = {
@@ -385,15 +386,39 @@ async def test_salle_and_lives_endpoints_meilisearch_first_no_directus(monkeypat
         "adresse": "Place des Bughes",
         "commune": {"codePostal": "63000", "libelle": "CLERMONT-FERRAND"},
     }
+    live_item = {
+        "matchId": "2875181",
+        "currentStatus": "in_progress",
+        "matchStatus": "En cours",
+        "score_home": 42,
+        "score_out": 39,
+    }
+    rencontre_doc = {
+        "id": "200000014897438",
+        "nomEquipe1": "AL AUBIERE",
+        "nomEquipe2": "GERZAT BASKET",
+        "joue": 0,
+    }
 
     async def fake_salle_lookup(sid: str):
         return salle_doc if sid == "2001000011" else None
+
+    async def fake_rencontre_lookup(rid: str):
+        return rencontre_doc if rid == "200000014897438" else None
 
     with (
         patch("ffbb_data_client.api.get_client", return_value=fake_client),
         patch(
             "ffbb_data_client.helpers.meilisearch_fallback.salle_from_meilisearch",
             side_effect=fake_salle_lookup,
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.lives_from_meilisearch",
+            AsyncMock(return_value=[live_item]),
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.rencontre_from_meilisearch",
+            side_effect=fake_rencontre_lookup,
         ),
     ):
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -407,11 +432,166 @@ async def test_salle_and_lives_endpoints_meilisearch_first_no_directus(monkeypat
 
             r_lives = await ac.get("/api/v1/lives")
             assert r_lives.status_code == 200
-            assert r_lives.json() == []
-            assert r_lives.headers["Cache-Control"] == "no-store"
+            assert r_lives.json() == [live_item]
+            assert r_lives.headers["X-FFBB-Data-Source"] == "meilisearch-lives"
+
+            r_match = await ac.get("/api/v1/rencontre/200000014897438")
+            assert r_match.status_code == 200
+            assert r_match.json()["nomEquipe2"] == "GERZAT BASKET"
+            assert r_match.headers["X-FFBB-Data-Source"] == "meilisearch-rencontre"
+
+            r_alias = await ac.get("/api/v1/match/200000014897438")
+            assert r_alias.status_code == 200
+
+            r_match_404 = await ac.get("/api/v1/rencontre/999999999")
+            assert r_match_404.status_code == 404
 
     fake_client.get_salle_async.assert_not_awaited()
     fake_client.get_lives_async.assert_not_awaited()
+    fake_client.get_rencontre_async.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_lives_and_rencontre_from_meilisearch_helpers(monkeypatch):
+    from ffbb_data_client.helpers.meilisearch_fallback import (
+        clear_rencontres_cache,
+        lives_from_meilisearch,
+        rencontre_from_meilisearch,
+    )
+
+    clear_rencontres_cache()
+    calls: list[dict] = []
+    match_doc = {
+        "id": "200000014897438",
+        "competitionId": {"id": "200000002901288"},
+        "date_rencontre": "2026-12-06T13:30:00",
+        "date_rencontre_timestamp": 1796560200000,
+        "joue": False,
+        "nomEquipe1": "AL AUBIERE",
+        "nomEquipe2": "GERZAT BASKET",
+        "gsId": {"matchId": "1", "stats_full": [{"huge": 1}]},
+    }
+    live_hits = [
+        {
+            "id": "1",
+            "date_rencontre": "2026-11-25T20:00:00",
+            "gsId": {
+                "matchId": "10",
+                "currentStatus": "complete",
+                "matchStatus": "Complet et terminé",
+                "socket_opened": False,
+                "matchTime": "2026-11-25T20:00:00",
+            },
+        },
+        {
+            "id": "2",
+            "date_rencontre": "2026-12-03T20:00:00",
+            "gsId": {
+                "matchId": "20",
+                "currentStatus": "in_progress",
+                "matchStatus": "En cours",
+                "socket_opened": True,
+                "matchTime": "2026-12-03T20:00:00",
+                "score_home": 51,
+                "score_out": 48,
+                "stats_full": [{"huge": 1}],
+            },
+        },
+    ]
+
+    async def fake_search(index: str, body: dict):
+        assert index == "ffbbserver_rencontres"
+        calls.append(body)
+        flt = body.get("filter", "")
+        if flt == "gsId.matchStatus EXISTS":
+            return live_hits
+        if 'competitionId.id = "200000002901288"' in flt:
+            return [match_doc]
+        if "U18" in flt and "joue = false" in flt and "Masculin" in flt:
+            return [
+                {
+                    "id": "200000014897438",
+                    "competitionId": {"id": "200000002901288"},
+                    "date_rencontre_timestamp": 1796560200000,
+                }
+            ]
+        return []
+
+    try:
+        with (
+            patch(
+                "ffbb_data_client.helpers.meilisearch_fallback.meili_search_async",
+                side_effect=fake_search,
+            ),
+            patch(
+                "ffbb_data_client.helpers.meilisearch_fallback.load_archived_rencontre_by_id",
+                return_value=None,
+            ),
+        ):
+            lives = await lives_from_meilisearch()
+            assert len(lives) == 1
+            assert lives[0]["matchId"] == "20"
+            assert "stats_full" not in lives[0]
+
+            found = await rencontre_from_meilisearch("200000014897438")
+            assert found is not None
+            assert found["joue"] == 0
+            assert found["horaire"] == "13:30"
+            assert "stats_full" not in found["gsId"]
+
+            assert await rencontre_from_meilisearch("999999999") is None
+    finally:
+        clear_rencontres_cache()
+
+
+@pytest.mark.asyncio
+async def test_club_matches_meilisearch_team_filter():
+    transport = ASGITransport(app=app)
+    mock_client = MagicMock()
+    mock_client.get_organisme_async = AsyncMock(
+        return_value=SimpleNamespace(
+            nom="STADE CLERMONTOIS BASKET AUVERGNE",
+            code="ARA0063074",
+            logo=None,
+            engagements=[],
+        )
+    )
+    hits = [
+        {
+            "id": "101",
+            "nomEquipe1": "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+            "nomEquipe2": "ROYAT ORCINES",
+            "idOrganismeEquipe1": {"code": "ARA0063074"},
+            "idOrganismeEquipe2": {"code": "ARA0063099"},
+            "date_rencontre": "2026-12-05T16:00:00",
+            "joue": False,
+            "idPoule": {"id": "200000003062694", "nom": "Poule HAUTE 1"},
+            "competitionId": {"nom": "Départementale masculine U13 - Phase 2"},
+        },
+        {
+            "id": "102",
+            "nomEquipe1": "STADE CLERMONTOIS BASKET AUVERGNE - 1",
+            "nomEquipe2": "CHALON",
+            "idOrganismeEquipe1": {"code": "ARA0063074"},
+            "idOrganismeEquipe2": {"code": "BFC0071001"},
+            "date_rencontre": "2026-12-05T20:00:00",
+            "joue": False,
+            "idPoule": {"id": "200000003055513", "nom": "Poule A"},
+            "competitionId": {"nom": "Pré nationale masculine"},
+        },
+    ]
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.api.club_rencontres_from_meilisearch",
+            AsyncMock(return_value=hits),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/club/9326/matches?team=U13%20M2")
+    assert r.status_code == 200
+    assert r.json()["total"] == 1
+    assert r.json()["matches"][0]["ffbbMatchId"] == "101"
 
 
 @pytest.mark.asyncio

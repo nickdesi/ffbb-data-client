@@ -8,7 +8,9 @@ import html as html_lib
 import os
 import re
 import time
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -23,7 +25,11 @@ from ..config import (
     MEILISEARCH_INDEX_SALLES,
 )
 from .http_requests_utils import http_post_json_async
-from .poule_archive import archive_rencontres, load_archived_rencontres
+from .poule_archive import (
+    archive_rencontres,
+    load_archived_rencontre_by_id,
+    load_archived_rencontres,
+)
 
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
 # pid -> (cached_at_monotonic, rencontres, ttl_seconds)
@@ -786,3 +792,189 @@ async def salle_from_meilisearch(salle_id: int | str) -> dict[str, Any] | None:
     index = await _get_salles_index()
     hit = index.get(sid)
     return dict(hit) if hit is not None else None
+
+
+# maxTotalHits Meilisearch = 5000 : découpe ffbbserver_rencontres (~34k docs) en tranches bornées.
+_RENCONTRES_PARTITIONS = (
+    'niveau = "Régional" AND joue = true',
+    'niveau = "Régional" AND joue = false',
+    'niveau NOT IN ["Départemental", "Régional"]',
+    'niveau = "Départemental" AND joue = true AND competitionId.sexe != "Masculin"',
+    (
+        'niveau = "Départemental" AND joue = true AND competitionId.sexe = "Masculin" '
+        'AND competitionId.categorie.code IN ["SE", "U18", "U21", "VE"]'
+    ),
+    (
+        'niveau = "Départemental" AND joue = true AND competitionId.sexe = "Masculin" '
+        'AND competitionId.categorie.code NOT IN ["SE", "U18", "U21", "VE"]'
+    ),
+    (
+        'niveau = "Départemental" AND joue = false AND competitionId.sexe != "Masculin" '
+        'AND competitionId.categorie.code IN ["SE", "U18", "U21", "VE"]'
+    ),
+    (
+        'niveau = "Départemental" AND joue = false AND competitionId.sexe != "Masculin" '
+        'AND competitionId.categorie.code NOT IN ["SE", "U18", "U21", "VE"]'
+    ),
+    (
+        'niveau = "Départemental" AND joue = false AND competitionId.sexe = "Masculin" '
+        'AND competitionId.categorie.code IN ["SE", "U18", "U21", "VE"]'
+    ),
+    (
+        'niveau = "Départemental" AND joue = false AND competitionId.sexe = "Masculin" '
+        'AND competitionId.categorie.code IN ["U13", "U15", "U17"]'
+    ),
+    (
+        'niveau = "Départemental" AND joue = false AND competitionId.sexe = "Masculin" '
+        'AND competitionId.categorie.code NOT IN ["SE", "U18", "U21", "VE", "U13", "U15", "U17"]'
+    ),
+)
+_RENCONTRES_TTL_S = 900.0
+_RENCONTRES_META_BY_ID: dict[str, tuple[str, Any]] = {}
+_RENCONTRES_BUILT_AT = 0.0
+_RENCONTRES_LOCK: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+
+def _get_rencontres_lock() -> asyncio.Lock:
+    global _RENCONTRES_LOCK
+    loop = asyncio.get_running_loop()
+    if _RENCONTRES_LOCK is None or _RENCONTRES_LOCK[0] is not loop:
+        _RENCONTRES_LOCK = (loop, asyncio.Lock())
+    return _RENCONTRES_LOCK[1]
+
+
+def clear_rencontres_cache() -> None:
+    """Vide le cache mémoire de l'index des rencontres (utile pour les tests)."""
+    global _RENCONTRES_META_BY_ID, _RENCONTRES_BUILT_AT
+    _RENCONTRES_META_BY_ID = {}
+    _RENCONTRES_BUILT_AT = 0.0
+
+
+async def _get_rencontres_meta_index() -> dict[str, tuple[str, Any]]:
+    global _RENCONTRES_META_BY_ID, _RENCONTRES_BUILT_AT
+    now = time.monotonic()
+    if _RENCONTRES_META_BY_ID and (now - _RENCONTRES_BUILT_AT) < _RENCONTRES_TTL_S:
+        return _RENCONTRES_META_BY_ID
+
+    async with _get_rencontres_lock():
+        now = time.monotonic()
+        if _RENCONTRES_META_BY_ID and (now - _RENCONTRES_BUILT_AT) < _RENCONTRES_TTL_S:
+            return _RENCONTRES_META_BY_ID
+        batches = await asyncio.gather(
+            *(
+                meili_search_async(
+                    MEILISEARCH_INDEX_RENCONTRES,
+                    {
+                        "q": "",
+                        "filter": flt,
+                        "limit": 5000,
+                        "attributesToRetrieve": [
+                            "id",
+                            "competitionId.id",
+                            "date_rencontre_timestamp",
+                        ],
+                    },
+                )
+                for flt in _RENCONTRES_PARTITIONS
+            )
+        )
+        by_id: dict[str, tuple[str, Any]] = {}
+        for hits in batches:
+            for doc in hits:
+                rid = str(doc.get("id") or "").strip()
+                if not rid:
+                    continue
+                comp_obj = doc.get("competitionId")
+                cid = (
+                    str(comp_obj.get("id") or "").strip()
+                    if isinstance(comp_obj, dict)
+                    else str(comp_obj or "").strip()
+                )
+                by_id[rid] = (cid, doc.get("date_rencontre_timestamp"))
+        if by_id:
+            _RENCONTRES_META_BY_ID = by_id
+            _RENCONTRES_BUILT_AT = time.monotonic()
+    return _RENCONTRES_META_BY_ID
+
+
+def _normalize_rencontre_hit(hit: dict[str, Any]) -> dict[str, Any]:
+    out = dict(hit)
+    out["id"] = str(out.get("id") or "")
+    out["joue"] = 1 if out.get("joue") in (True, 1, "1") else 0
+    if not out.get("horaire"):
+        dt_r = str(out.get("date_rencontre") or "")
+        if "T" in dt_r and len(dt_r) >= 16:
+            hhmm = dt_r[11:16]
+            if hhmm != "00:00":
+                out["horaire"] = hhmm
+    gs = out.get("gsId")
+    if isinstance(gs, dict) and "stats_full" in gs:
+        out["gsId"] = {k: v for k, v in gs.items() if k != "stats_full"}
+    return out
+
+
+async def rencontre_from_meilisearch(
+    rencontre_id: int | str,
+) -> dict[str, Any] | None:
+    """Résout une rencontre par ID depuis Meilisearch ffbbserver_rencontres ou l'archive SQLite."""
+    rid = str(rencontre_id).strip()
+    if not rid:
+        return None
+
+    index = await _get_rencontres_meta_index()
+    meta = index.get(rid)
+    if meta is not None:
+        cid, ts = meta
+        filters: list[str] = []
+        if cid:
+            safe_cid = cid.replace('"', '\\"')
+            filters.append(f'competitionId.id = "{safe_cid}"')
+        if ts is not None:
+            filters.append(f"date_rencontre_timestamp = {int(ts)}")
+        if filters:
+            hits = await meili_search_async(
+                MEILISEARCH_INDEX_RENCONTRES,
+                {"q": "", "filter": " AND ".join(filters), "limit": 500},
+            )
+            match = next(
+                (h for h in hits if str(h.get("id") or "").strip() == rid), None
+            )
+            if match is not None:
+                return _normalize_rencontre_hit(match)
+
+    archived = load_archived_rencontre_by_id(rid)
+    return dict(archived) if archived is not None else None
+
+
+async def lives_from_meilisearch() -> list[dict[str, Any]]:
+    """Retourne les rencontres LiveStats actives ou programmées aujourd'hui depuis Meilisearch."""
+    hits = await meili_search_async(
+        MEILISEARCH_INDEX_RENCONTRES,
+        {"q": "", "filter": "gsId.matchStatus EXISTS", "limit": 500},
+    )
+    today_paris = datetime.now(ZoneInfo("Europe/Paris")).date().isoformat()
+    lives: list[dict[str, Any]] = []
+    for hit in hits:
+        gs = hit.get("gsId")
+        if not isinstance(gs, dict):
+            continue
+        current_status = str(gs.get("currentStatus") or "").strip().lower()
+        match_status = str(gs.get("matchStatus") or "").strip().lower()
+        match_time = str(gs.get("matchTime") or hit.get("date_rencontre") or "")
+        is_active = bool(gs.get("socket_opened")) or (
+            bool(current_status)
+            and current_status
+            not in ("complete", "completed", "cancelled", "postponed")
+            and match_status not in ("complet et terminé", "reporté", "abandonné")
+        )
+        is_today = match_time[:10] == today_paris and match_status not in (
+            "reporté",
+            "abandonné",
+        )
+        if not (is_active or is_today):
+            continue
+        lives.append({k: v for k, v in gs.items() if k != "stats_full"})
+    lives.sort(
+        key=lambda g: (str(g.get("matchTime") or ""), str(g.get("matchId") or ""))
+    )
+    return lives
