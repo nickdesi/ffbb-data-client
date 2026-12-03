@@ -1153,6 +1153,7 @@ def _merge_official_poule_rencontres_to_club(
     club_logo_url: str | None,
     date_min_iso: str,
     date_max_iso: str,
+    organisme_id: int | str | None = None,
 ) -> bool:
     """Complète ``matches_list`` avec les rencontres officielles FFBB (SportsRegions / archive).
 
@@ -1205,15 +1206,27 @@ def _merge_official_poule_rencontres_to_club(
             neq2 = str(r.get("nomEquipe2") or "").strip()
             if not neq1 or not neq2:
                 continue
-            # Match strict uniquement (club_name ou équipe officielle déjà connue
-            # dans la poule) : teams_match_loose inclurait d'autres clubs partageant
-            # la ville (ex: IE - CTC CLERMONT SUD GERGOVIE BASKET pour SCBA).
-            m1 = teams_match(neq1, club_name) or any(
-                teams_match(neq1, t) for t in known_club_teams
-            )
-            m2 = teams_match(neq2, club_name) or any(
-                teams_match(neq2, t) for t in known_club_teams
-            )
+            target_oid = str(organisme_id or "").strip()
+            raw_org1 = r.get("idOrganismeEquipe1")
+            raw_org2 = r.get("idOrganismeEquipe2")
+            oid1 = str(
+                raw_org1.get("id") if isinstance(raw_org1, dict) else (raw_org1 or "")
+            ).strip()
+            oid2 = str(
+                raw_org2.get("id") if isinstance(raw_org2, dict) else (raw_org2 or "")
+            ).strip()
+            if target_oid and (oid1 or oid2):
+                # Priorité absolue à l'ID organisme FFBB officiel : zéro ambiguïté.
+                m1 = oid1 == target_oid
+                m2 = oid2 == target_oid
+            else:
+                # Repli strict uniquement pour les sources sans ID organisme (ex: HTML SportsRegions).
+                m1 = teams_match(neq1, club_name) or any(
+                    teams_match(neq1, t) for t in known_club_teams
+                )
+                m2 = teams_match(neq2, club_name) or any(
+                    teams_match(neq2, t) for t in known_club_teams
+                )
             if not m1 and not m2:
                 continue
             is_home = bool(m1 and not m2) or bool(m1 and m2)
@@ -1774,6 +1787,7 @@ async def get_club_matches(
                 club_logo_url,
                 sc_ds[:10],
                 sc_de[:10],
+                organisme_id=organisme_id,
             )
 
         sc_enriched = _merge_scorenco_club_events(

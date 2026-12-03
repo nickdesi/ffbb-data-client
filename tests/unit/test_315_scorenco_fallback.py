@@ -1253,6 +1253,52 @@ def test_official_poule_merge_excludes_other_city_clubs():
         None,
         "2026-11-19",
         "2027-06-30",
+        organisme_id=9326,
     )
     assert changed is False
     assert len(cards) == 1
+
+
+def test_official_poule_merge_uses_organisme_id_over_team_name():
+    from ffbb_data_client.api import _merge_official_poule_rencontres_to_club
+
+    pid = "200000003063634"
+    cards: list[dict] = []
+    rows = {
+        pid: [
+            {
+                "id": "200000014942398",
+                "numeroJournee": "7",
+                # Même si le nom contenait le nom du club, l'ID organisme tranche
+                "nomEquipe1": "STADE CLERMONTOIS BASKET AUVERGNE",
+                "nomEquipe2": "BASKET CLUB ARBRESLOIS - 1",
+                "idOrganismeEquipe1": "9999",
+                "idOrganismeEquipe2": "8888",
+                "date_rencontre": "2026-12-05T18:30:00",
+                "joue": 0,
+            },
+            {
+                "id": "200000014942399",
+                "numeroJournee": "7",
+                # Même sous un nom d'entente différent, l'ID 9326 identifie le club
+                "nomEquipe1": "IE - ENTENTE AUTRE NOM",
+                "nomEquipe2": "IE - NEULISE AL",
+                "idOrganismeEquipe1": "9326",
+                "idOrganismeEquipe2": "7777",
+                "date_rencontre": "2026-12-05T17:00:00",
+                "joue": 0,
+            },
+        ]
+    }
+    changed = _merge_official_poule_rencontres_to_club(
+        cards,
+        rows,
+        "STADE CLERMONTOIS BASKET AUVERGNE",
+        None,
+        "2026-11-19",
+        "2027-06-30",
+        organisme_id=9326,
+    )
+    assert changed is True
+    assert [c["ffbbMatchId"] for c in cards] == ["200000014942399"]
+    assert cards[0]["isHome"] is True

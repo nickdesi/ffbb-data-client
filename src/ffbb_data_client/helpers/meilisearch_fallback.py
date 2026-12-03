@@ -803,6 +803,12 @@ async def poule_from_meilisearch(
                     "joue": 1 if r.get("joue") in (True, 1, "1") else 0,
                     "nomEquipe1": str(r.get("nomEquipe1") or ""),
                     "nomEquipe2": str(r.get("nomEquipe2") or ""),
+                    "idOrganismeEquipe1": (
+                        str(org1.get("id") or "") if isinstance(org1, dict) else ""
+                    ),
+                    "idOrganismeEquipe2": (
+                        str(org2.get("id") or "") if isinstance(org2, dict) else ""
+                    ),
                     "logoEquipe1": str(logo1 or ""),
                     "logoEquipe2": str(logo2 or ""),
                     "date_rencontre": dt_r,
