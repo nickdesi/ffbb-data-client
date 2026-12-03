@@ -646,6 +646,10 @@ async def test_poule_cold_lookup_resolves_hours_and_salle():
                 side_effect=fake_search,
             ),
             patch(
+                "ffbb_data_client.helpers.meilisearch_fallback.fetch_scorenco_poule_rencontres",
+                AsyncMock(return_value=[]),
+            ),
+            patch(
                 "ffbb_data_client.helpers.meilisearch_fallback.fetch_sportsregions_poule_rencontres",
                 AsyncMock(return_value=[]),
             ),

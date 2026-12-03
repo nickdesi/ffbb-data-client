@@ -458,3 +458,332 @@ async def test_get_club_matches_enriches_beyond_meilisearch_window(monkeypatch):
     assert m7["dateISO"] == "2026-12-19"
     assert m7["time"] == "00:00"
     assert m7["opponentLogo"] == "/api/v1/assets/logo-royat"
+
+
+@pytest.mark.asyncio
+async def test_scorenco_post_graphql_and_club_events_end_to_end(monkeypatch):
+    monkeypatch.setenv("FFBB_ENABLE_SCORENCO", "0")
+    assert await sc.fetch_scorenco_poule_rencontres("200000003062694") == []
+    assert await sc.fetch_scorenco_club_events("SCBA") == []
+    assert await sc.resolve_scorenco_club_id("SCBA") is None
+
+    monkeypatch.setenv("FFBB_ENABLE_SCORENCO", "1")
+    mock_resp_ok = MagicMock(status_code=200)
+    mock_resp_ok.json.return_value = {
+        "data": {
+            "clubs_club": [
+                {
+                    "id": 126335,
+                    "name": "Stade Clermontois Basket Auvergne",
+                    "department": {"code": "63"},
+                }
+            ]
+        }
+    }
+    mock_resp_events = MagicMock(status_code=200)
+    mock_resp_events.json.return_value = {
+        "data": {
+            "competitions_event_detail_by_club_id_between_dates": [
+                {
+                    "id": 888,
+                    "date": "2026-12-12",
+                    "time": "2026-12-12T17:00:00+00:00",
+                    "status": "finish",
+                }
+            ]
+        }
+    }
+    fake_client = MagicMock()
+    fake_client.is_closed = False
+    fake_client.post = AsyncMock(side_effect=[mock_resp_ok, mock_resp_events])
+
+    with patch.object(sc, "_get_client", return_value=fake_client):
+        events = await sc.fetch_scorenco_club_events(
+            "STADE CLERMONTOIS BASKET AUVERGNE - CTC",
+            postal_code="63000",
+        )
+        events_cached = await sc.fetch_scorenco_club_events(
+            "STADE CLERMONTOIS BASKET AUVERGNE - CTC",
+            postal_code="63000",
+        )
+    assert len(events) == 1
+    assert events_cached == events
+    assert fake_client.post.await_count == 2
+
+    # GraphQL errors + exception paths
+    sc.clear_scorenco_cache()
+    err_resp = MagicMock(status_code=200)
+    err_resp.json.return_value = {"errors": [{"message": "boom"}]}
+    fake_client.post = AsyncMock(return_value=err_resp)
+    with patch.object(sc, "_get_client", return_value=fake_client):
+        assert await sc._post_graphql("query { x }", {}) is None
+
+    fake_client.post = AsyncMock(side_effect=RuntimeError("network down"))
+    with patch.object(sc, "_get_client", return_value=fake_client):
+        assert await sc._post_graphql("query { x }", {}) is None
+        assert sc._CIRCUIT_STATE["unavailable_until"] > 0.0
+
+
+def test_scorenco_place_edge_cases_and_club_match_upgrade():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    salle, loc = sc.scorenco_place_to_salle(
+        {
+            "id": "12",
+            "name": "GYMNASE CENTRE",
+            "address": "10 Rue Haute",
+            "postal_code": "63000",
+            "city": {"name": "Clermont"},
+        }
+    )
+    assert salle is not None
+    assert loc == "10 Rue Haute, 63000 Clermont"
+
+    salle_cp_only, loc_cp_only = sc.scorenco_place_to_salle(
+        {"id": "13", "postal_code": "63000", "city": {"name": "Clermont"}}
+    )
+    assert salle_cp_only is None
+    assert loc_cp_only == "63000 Clermont"
+
+    cards = [
+        {
+            "ffbbMatchId": "10",
+            "team": "SCBA - 2",
+            "opponent": "ROYAT ORCINES - 1",
+            "date": "Samedi 5 décembre 2026",
+            "dateISO": "2026-12-05",
+            "time": "00:00",
+            "location": "",
+            "isHome": False,
+            "pouleId": "200000003062694",
+            "isPlayed": False,
+            "scoreLocal": None,
+            "scoreOpponent": None,
+            "scoreEquipe1": None,
+            "scoreEquipe2": None,
+        }
+    ]
+    sc_ev = [
+        {
+            "id": 500,
+            "date": "2026-12-05",
+            "time": "2026-12-05T15:00:00+00:00",
+            "status": "finish",
+            "competition": {
+                "fede_url": "https://competitions.ffbb.com/ligues/0063/competitions/dmu13?poule=200000003062694"
+            },
+            "place": {"id": 9, "name": "SALLE OMNISPORTS 63870 Orcines"},
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 0,
+                    "name_in_competition": "ROYAT ORCINES 1",
+                    "score": 40,
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 1,
+                    "name_in_club": "U13 M2",
+                    "name_in_competition": "STADE CLERMONTOIS BASKET AUVERGNE 2",
+                    "score": 55,
+                },
+            ],
+        }
+    ]
+    assert _merge_scorenco_club_events(cards, sc_ev, "SCBA", None) is True
+    assert cards[0]["time"] == "16:00"
+    assert cards[0]["location"] == "SALLE OMNISPORTS 63870 Orcines"
+    assert cards[0]["isPlayed"] is True
+    assert cards[0]["scoreLocal"] == 55
+    assert cards[0]["scoreOpponent"] == 40
+
+
+@pytest.mark.asyncio
+async def test_cold_poule_without_meilisearch_uses_scorenco():
+    sc_only = [
+        {
+            "id": "sc_99_1",
+            "numero": "",
+            "numeroJournee": "1",
+            "idPoule": "999999999",
+            "competitionId": "",
+            "resultatEquipe1": "",
+            "resultatEquipe2": "",
+            "joue": 0,
+            "nomEquipe1": "CLUB A",
+            "nomEquipe2": "CLUB B",
+            "logoEquipe1": "",
+            "logoEquipe2": "",
+            "date_rencontre": "2026-12-19T18:00:00",
+            "horaire": "18:00",
+            "salle": {"libelle": "SALLE A"},
+            "location": "SALLE A",
+        }
+    ]
+    with (
+        patch.object(mf, "meili_search_async", AsyncMock(return_value=[])),
+        patch.object(
+            mf, "_ensure_poule_competition_cached", AsyncMock(return_value=None)
+        ),
+        patch.object(
+            mf, "fetch_scorenco_poule_rencontres", AsyncMock(return_value=sc_only)
+        ),
+        patch.object(
+            mf, "fetch_sportsregions_poule_rencontres", AsyncMock(return_value=[])
+        ),
+        patch.object(mf, "load_archived_rencontres", return_value=[]),
+        patch.object(mf, "archive_rencontres", return_value=1),
+    ):
+        poule = await mf.poule_from_meilisearch("999999999")
+    assert poule is not None
+    assert len(poule["rencontres"]) == 1
+    assert poule["rencontres"][0]["horaire"] == "18:00"
+
+
+@pytest.mark.asyncio
+async def test_scorenco_edge_branches_and_singleflight():
+    import asyncio
+
+    assert sc.teams_match("", "CLUB A") is False
+    assert sc.teams_match("CTC NORD MOZAC", "CTC NORD MOZA") is True
+    assert sc.teams_match("ALPHA", "BETA") is False
+    assert sc.extract_poule_id_from_fede_url(None) == ""
+    assert sc.scorenco_place_to_salle(None) == (None, "")
+    assert sc.scorenco_time_to_paris("", "2026-12-12T15:00:00") == (
+        "2026-12-12T15:00:00",
+        "15:00",
+    )
+    assert sc.scorenco_time_to_paris("", "invalid-ts") == ("1970-01-01T00:00:00", "")
+
+    assert sc._pick_club_candidate([], "ANY", "63") is None
+    assert (
+        sc._pick_club_candidate(
+            [
+                {"id": 10, "name": "Other Club", "department": {"code": "63"}},
+                {"id": 11, "name": "Gerzat Basket", "department": {"code": "63"}},
+            ],
+            "Gerzat",
+            "63",
+        )
+        == 11
+    )
+    assert (
+        sc._pick_club_candidate(
+            [
+                {"id": 12, "name": "Unrelated 1", "department": {"code": "63"}},
+                {"id": 13, "name": "Unrelated 2", "department": {"code": "63"}},
+            ],
+            "Gerzat",
+            "63",
+        )
+        == 12
+    )
+    assert (
+        sc._pick_club_candidate(
+            [
+                {
+                    "id": 14,
+                    "name": "Gerzat Basket Association",
+                    "department": {"code": "03"},
+                }
+            ],
+            "Gerzat Basket",
+            "",
+        )
+        == 14
+    )
+    assert (
+        sc._pick_club_candidate(
+            [{"id": 15, "name": "Gerzat Basket", "department": {"code": "03"}}],
+            "Gerzat Basket",
+            "63",
+        )
+        == 15
+    )
+
+    sc._CLIENT = None
+    client = sc._get_client()
+    assert client is sc._get_client()
+    await client.aclose()
+
+    # Half-open circuit probe & recovery
+    sc._CIRCUIT_STATE["unavailable_until"] = 1.0  # past timestamp -> half-open
+    sc._CIRCUIT_STATE["half_open_probe"] = True
+    assert await sc._post_graphql("query { x }", {}) is None
+    sc._CIRCUIT_STATE["half_open_probe"] = False
+
+    ok_resp = MagicMock(status_code=200)
+    ok_resp.json.return_value = {"data": {"ok": True}}
+    fake_client = MagicMock(is_closed=False, post=AsyncMock(return_value=ok_resp))
+    with patch.object(sc, "_get_client", return_value=fake_client):
+        res = await sc._post_graphql("query { x }", {})
+    assert res == {"ok": True}
+    assert sc._CIRCUIT_STATE["unavailable_until"] == 0.0
+
+    # Concurrent singleflight poule & club_events + stale fallback
+    sc.clear_scorenco_cache()
+    assert await sc.resolve_scorenco_club_id("") is None
+    assert await sc.fetch_scorenco_poule_rencontres("") == []
+
+    async def slow_gql(query: str, variables: dict):
+        await asyncio.sleep(0.01)
+        if "competitions_competition" in query:
+            return {
+                "competitions_competition": [
+                    {
+                        "id": 77,
+                        "fede_url": "https://competitions.ffbb.com/ligues/0063/competitions/x?poule=12345",
+                        "rounds": [
+                            {
+                                "rank": 1,
+                                "events": [
+                                    {
+                                        "id": 1,
+                                        "date": "2026-12-12",
+                                        "time": "2026-12-12T14:00:00Z",
+                                        "status": "finish",
+                                        "place": None,
+                                        "playing_teams": [
+                                            {
+                                                "role": "home",
+                                                "score": 60,
+                                                "team_in_season": {
+                                                    "team": {"name": "E1"}
+                                                },
+                                            },
+                                            {
+                                                "role": "away",
+                                                "score": 55,
+                                                "team_in_season": {
+                                                    "team": {"name": "E2"}
+                                                },
+                                            },
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        return {"competitions_event_detail_by_club_id_between_dates": [{"id": 9}]}
+
+    with (
+        patch.object(sc, "_post_graphql", side_effect=slow_gql) as m_gql,
+        patch.object(sc, "resolve_scorenco_club_id", AsyncMock(return_value=126335)),
+    ):
+        p1, p2 = await asyncio.gather(
+            sc.fetch_scorenco_poule_rencontres("12345"),
+            sc.fetch_scorenco_poule_rencontres("12345"),
+        )
+        c1, c2 = await asyncio.gather(
+            sc.fetch_scorenco_club_events(
+                "SCBA", date_start="2026-12-01", date_end="2026-12-31"
+            ),
+            sc.fetch_scorenco_club_events(
+                "SCBA", date_start="2026-12-01", date_end="2026-12-31"
+            ),
+        )
+    assert len(p1) == 1 and p1 == p2
+    assert len(c1) == 1 and c1 == c2
+    assert m_gql.await_count == 2

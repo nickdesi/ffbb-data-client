@@ -144,6 +144,7 @@ async def test_poule_from_meilisearch_reconstructs_poule() -> None:
     search = AsyncMock(side_effect=[[comp_hit], rencontres_hits])
     with (
         patch.object(mf, "meili_search_async", search),
+        patch.object(mf, "fetch_scorenco_poule_rencontres", AsyncMock(return_value=[])),
         patch.object(
             mf, "fetch_sportsregions_poule_rencontres", AsyncMock(return_value=[])
         ),
@@ -226,6 +227,7 @@ async def test_poule_from_meilisearch_merges_sportsregions_history() -> None:
     search = AsyncMock(side_effect=[[comp_hit], meili_hits])
     with (
         patch.object(mf, "meili_search_async", search),
+        patch.object(mf, "fetch_scorenco_poule_rencontres", AsyncMock(return_value=[])),
         patch.object(
             mf, "fetch_sportsregions_poule_rencontres", AsyncMock(return_value=sr_hits)
         ),

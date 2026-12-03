@@ -157,12 +157,15 @@ def teams_match(a: str, b: str) -> bool:
     if ta == tb:
         return True
     short, long = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
-    return len(short) >= 2 and (
-        long[: len(short)] == short
-        or (
-            long[: len(short) - 1] == short[:-1]
-            and long[len(short) - 1].startswith(short[-1])
-        )
+    if len(short) < 2:
+        return False
+    if long[: len(short)] == short:
+        return True
+    last_idx = len(short) - 1
+    if long[:last_idx] != short[:last_idx]:
+        return False
+    return long[last_idx].startswith(short[last_idx]) or (
+        len(short) == len(long) and short[last_idx].startswith(long[last_idx])
     )
 
 
