@@ -1264,13 +1264,22 @@ def _merge_scorenco_club_events(
                 existing = scored_cards[0][1]
         if existing is None:
             # Repli : une seule carte ce jour-là dans la poule avec le même adversaire.
+            # On n'exige pas notre équipe : Score'n'co numérote parfois différemment la
+            # même équipe (mesuré NM3 : « - 3 » côté SC, « - 2 » côté FFBB), et refuser
+            # la fusion fait réapparaître la rencontre en double. En revanche, si la
+            # carte a déjà une heure connue et différente, c'est un autre match (deux
+            # équipes du club contre le même adversaire) : on ne fusionne pas.
             same_opponent = [
                 card
                 for card in same_day
                 if teams_match_loose(str(card.get("opponent") or ""), opp_name)
             ]
             if len(same_opponent) == 1:
-                existing = same_opponent[0]
+                only = same_opponent[0]
+                card_time = str(only.get("time") or "")
+                known_time = card_time not in ("", "00:00")
+                if not known_time or not sc_hhmm or card_time == sc_hhmm:
+                    existing = only
         if existing is not None:
             if str(existing.get("time") or "") in ("", "00:00") and sc_hhmm:
                 existing["time"] = sc_hhmm

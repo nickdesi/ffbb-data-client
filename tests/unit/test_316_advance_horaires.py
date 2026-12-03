@@ -195,7 +195,7 @@ def test_merge_poule_rencontres_dedupes_short_club_label():
     assert rencontres[0]["date_rencontre"] == "2026-12-12T16:00:00"
 
 
-def test_teams_match_loose_never_merges_distinct_teams():
+def test_teams_match_loose_rejects_different_team_numbers_and_clubs():
     assert sc.teams_match_loose("CLUB X - 2", "CLUB X - 3") is False
     assert sc.teams_match_loose("GERZAT BASKET", "MOZAC VOLVIC BASKET U18") is False
 
@@ -564,3 +564,125 @@ def test_fixture_score_does_not_merge_two_distinct_u9_matches():
         [dict(inc, id="b", numeroJournee="2", horaire="13:30", joue=0)],
     )
     assert len(rencontres) == 2
+
+
+def test_fixture_score_tolerates_one_sided_team_number_difference():
+    # Une équipe ne peut pas jouer deux fois à la même heure : un numéro différent d'un
+    # seul côté vient d'une numérotation FFBB ≠ Score'n'co, on fusionne pour ne pas dupliquer.
+    cand = {
+        "nomEquipe1": "BEAUMONT - 1",
+        "nomEquipe2": "LE MANS - 1",
+        "date_rencontre": "2026-12-13T15:00:00",
+    }
+    inc = {
+        "nomEquipe1": "BEAUMONT - 1",
+        "nomEquipe2": "LE MANS - 2",
+        "date_rencontre": "2026-12-13T15:00:00",
+    }
+
+    assert mf._fixture_score(cand, inc) >= mf._FIXTURE_MERGE_THRESHOLD
+
+
+def test_club_merge_keeps_single_card_when_scorenco_team_number_differs():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    matches = [
+        {
+            "ffbbMatchId": "1",
+            "team": "ORCHESIEN B C - 2",
+            "opponent": "US BASKET  DRANCY",
+            "dateISO": "2026-12-05",
+            "time": "20:30",
+            "location": "",
+            "isHome": True,
+            "pouleId": "200000003054379",
+            "poule": "Poule",
+            "competition": "NATIONALE MASCULINE 3",
+        }
+    ]
+    event = {
+        "id": 15061759,
+        "date": "2026-12-05",
+        "time": "2026-12-05T19:30:00+00:00",
+        "status": "to_come",
+        "round": {"rank": 12},
+        "competition": {
+            "fede_url": "https://competitions.ffbb.com/ligues/fede/competitions/nm3?phase=1&poule=200000003054379"
+        },
+        "place": {"name": "GYM", "postal_code": "59310", "city": {"name": "Orchies"}},
+        "teams": [
+            {
+                "role": "home",
+                "is_team_of_club": 1,
+                "name_in_club": "SENIOR M2",
+                "name_in_competition": "ORCHESIEN B C - 3",
+                "score": None,
+            },
+            {
+                "role": "away",
+                "is_team_of_club": 0,
+                "name_in_club": "",
+                "name_in_competition": "US BASKET  DRANCY",
+                "score": None,
+            },
+        ],
+    }
+
+    _merge_scorenco_club_events(matches, [event], "ORCHESIEN B C", None)
+
+    # Même rencontre, numérotée « - 3 » par Score'n'co et « - 2 » par la FFBB : on enrichit
+    # la carte existante au lieu d'ajouter un doublon.
+    assert len(matches) == 1
+    assert matches[0]["time"] == "20:30"
+
+
+def test_club_merge_skips_single_opponent_card_at_another_time():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    matches = [
+        {
+            "ffbbMatchId": "1",
+            "team": "GERZAT BASKET - 2",
+            "opponent": "MOZAC VOLVIC BASKET",
+            "dateISO": "2026-12-12",
+            "time": "11:00",
+            "location": "",
+            "isHome": False,
+            "pouleId": "200000003099999",
+            "poule": "Poule",
+            "competition": "Départementale",
+        }
+    ]
+    event = {
+        "id": 777,
+        "date": "2026-12-12",
+        "time": "2026-12-12T13:30:00+00:00",
+        "status": "to_come",
+        "round": {"rank": 5},
+        "competition": {
+            "fede_url": "https://competitions.ffbb.com/ligues/0063/competitions/dm?phase=1&poule=200000003099999"
+        },
+        "place": {"name": "GYM", "postal_code": "63000", "city": {"name": "Clermont"}},
+        "teams": [
+            {
+                "role": "home",
+                "is_team_of_club": 1,
+                "name_in_club": "SENIOR M1",
+                "name_in_competition": "GERZAT BASKET - 1",
+                "score": None,
+            },
+            {
+                "role": "away",
+                "is_team_of_club": 0,
+                "name_in_club": "",
+                "name_in_competition": "MOZAC VOLVIC BASKET",
+                "score": None,
+            },
+        ],
+    }
+
+    _merge_scorenco_club_events(matches, [event], "GERZAT BASKET", None)
+
+    # 11:00 ≠ 14:30 : autre équipe du club contre le même adversaire, on n'écrase pas l'heure.
+    assert matches[0]["time"] == "11:00"
+    assert len(matches) == 2
