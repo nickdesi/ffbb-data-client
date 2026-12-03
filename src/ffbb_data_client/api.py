@@ -1278,7 +1278,11 @@ def _merge_scorenco_club_events(
                 only = same_opponent[0]
                 card_time = str(only.get("time") or "")
                 known_time = card_time not in ("", "00:00")
-                if not known_time or not sc_hhmm or card_time == sc_hhmm:
+                # Heure connue des deux côtés et identique = même rencontre. Heure inconnue
+                # sur la carte = on peut la compléter. Sinon (heures différentes, ou heure
+                # Score'n'co absente face à une heure FFBB connue), on ne peut pas confirmer
+                # que c'est le même match : ne pas transférer salle, score ni statut.
+                if not known_time or (sc_hhmm and card_time == sc_hhmm):
                     existing = only
         if existing is not None:
             if str(existing.get("time") or "") in ("", "00:00") and sc_hhmm:

@@ -279,7 +279,7 @@ def _token_prefix_hit(a: str, b: str) -> bool:
 
 
 def _token_stem_hit(a: str, b: str) -> bool:
-    """Vrai si un token significatif est le radical exact de l'autre (JEUNESSE ⊂ JEUNESSES).
+    """Vrai si un token significatif est le préfixe de l'autre (CLERMONTOIS ⊂ CLERMONTOISE).
 
     Contrairement à `_token_prefix_hit` (résolution club), pas de similarité floue :
     ``EGUISHEIM`` et ``RUELISHEIM`` partagent un suffixe mais ne sont pas le même club.

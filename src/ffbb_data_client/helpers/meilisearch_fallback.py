@@ -471,7 +471,8 @@ def _same_calendar_day(a: Any, b: Any) -> bool:
 
 
 # Seuil de fusion : une date identique (0,5) + deux côtés reconnus (2 chacun) + au moins
-# un côté fort (3) ⇒ 5,5. Deux équipes distinctes du même club plafonnent à 3,5.
+# un côté fort (3) ⇒ 5,5. Un seul côté reconnu reste sous le seuil ; deux numéros
+# d'équipe différents des DEUX côtés sont bloqués par `teams_numeric_conflict`.
 _FIXTURE_MERGE_THRESHOLD = 5.0
 
 
@@ -497,8 +498,9 @@ def _fixture_score(cand: dict[str, Any], inc: dict[str, Any]) -> float:
     """Similarité globale de deux rencontres : date, heure et les DEUX équipes.
 
     Corrige les faux négatifs de l'ancienne règle binaire (pluriels, sigles coupés,
-    numérotation FFBB ≠ Score'n'co) tout en séparant deux rencontres distinctes de la
-    même journée (seul un côté matche → score ≤ 3,5 < seuil).
+    numérotation FFBB ≠ Score'n'co) tout en séparant les rencontres distinctes de la
+    même journée : le seuil exige les deux côtés reconnus et refuse deux numéros
+    d'équipe différents des deux côtés.
     """
     if not _same_calendar_day(cand.get("date_rencontre"), inc.get("date_rencontre")):
         return 0.0

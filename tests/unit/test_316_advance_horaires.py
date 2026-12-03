@@ -686,3 +686,59 @@ def test_club_merge_skips_single_opponent_card_at_another_time():
     # 11:00 ≠ 14:30 : autre équipe du club contre le même adversaire, on n'écrase pas l'heure.
     assert matches[0]["time"] == "11:00"
     assert len(matches) == 2
+
+
+def test_club_merge_does_not_transfer_undated_event_to_dated_card():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    matches = [
+        {
+            "ffbbMatchId": "1",
+            "team": "GERZAT BASKET - 2",
+            "opponent": "MOZAC VOLVIC BASKET",
+            "dateISO": "2026-12-12",
+            "time": "11:00",
+            "location": "",
+            "isHome": False,
+            "isPlayed": False,
+            "pouleId": "200000003099999",
+            "poule": "Poule",
+            "competition": "Départementale",
+        }
+    ]
+    event = {
+        "id": 778,
+        "date": "2026-12-12",
+        "time": None,
+        "status": "finish",
+        "round": {"rank": 5},
+        "competition": {
+            "fede_url": "https://competitions.ffbb.com/ligues/0063/competitions/dm?phase=1&poule=200000003099999"
+        },
+        "place": {"name": "GYM", "postal_code": "63000", "city": {"name": "Clermont"}},
+        "teams": [
+            {
+                "role": "home",
+                "is_team_of_club": 1,
+                "name_in_club": "SENIOR M1",
+                "name_in_competition": "GERZAT BASKET - 1",
+                "score": 50,
+            },
+            {
+                "role": "away",
+                "is_team_of_club": 0,
+                "name_in_club": "",
+                "name_in_competition": "MOZAC VOLVIC BASKET",
+                "score": 40,
+            },
+        ],
+    }
+
+    _merge_scorenco_club_events(matches, [event], "GERZAT BASKET", None)
+
+    # Heure Score'n'co absente + carte déjà datée : impossible de confirmer le même match,
+    # on ne transfère ni salle, ni score, ni statut.
+    assert matches[0]["time"] == "11:00"
+    assert matches[0]["location"] == ""
+    assert matches[0]["isPlayed"] is False
+    assert len(matches) == 2
