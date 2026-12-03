@@ -1533,11 +1533,12 @@ def _merge_scorenco_club_events(
         official = opp_aliases.get((cpid, _norm_team_label(card["opponent"])))
         if not official and cpid:
             known = official_opps_by_poule.get(cpid) or set()
-            for matcher in (teams_match, teams_match_loose):
-                cands = [o for o in known if matcher(o, card["opponent"])]
-                if cands:
-                    official = cands[0] if len(cands) == 1 else None
-                    break
+            # Uniquement teams_match (strict) : teams_match_loose confondrait deux
+            # clubs partageant des mots-clés communs (ex: CLERMONT BASKET vs
+            # IE - CTC CLERMONT SUD GERGOVIE BASKET).
+            cands = [o for o in known if teams_match(o, card["opponent"])]
+            if len(cands) == 1:
+                official = cands[0]
         if official:
             card["opponent"] = official
     return changed

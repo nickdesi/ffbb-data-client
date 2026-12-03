@@ -1170,3 +1170,46 @@ def test_club_merge_dedupes_aberrant_scorenco_opponent_on_same_slot():
     assert len(cards) == 1
     assert cards[0]["ffbbMatchId"] == "200000014897646"
     assert cards[0]["opponent"] == "US ISSOIRE - 1"
+
+
+def test_club_merge_does_not_confuse_similar_city_clubs():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    pid = "200000003063890"
+    cards = [
+        {
+            "ffbbMatchId": "200000014942700",
+            "team": "STADE CLERMONTOIS BASKET AUVERGNE",
+            "opponent": "IE - CTC CLERMONT SUD GERGOVIE BASKET - BB COURNON D'AUVERGNE",
+            "dateISO": "2026-11-29",
+            "time": "15:30",
+            "location": "GYMNASE",
+            "isHome": True,
+            "pouleId": pid,
+            "isPlayed": True,
+        }
+    ]
+    sc_ev = [
+        {
+            "id": 15928885,
+            "date": "2026-12-13",
+            "time": "2026-12-13T14:30:00+00:00",
+            "status": "to_come",
+            "competition": {"fede_url": f"https://competitions.ffbb.com/x?poule={pid}"},
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 1,
+                    "name_in_competition": "STADE CLERMONTOIS BASKET AUVERGNE",
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 0,
+                    "name_in_competition": "CLERMONT BASKET",
+                },
+            ],
+        }
+    ]
+    _merge_scorenco_club_events(cards, sc_ev, "STADE CLERMONTOIS BASKET AUVERGNE", None)
+    assert len(cards) == 2
+    assert cards[1]["opponent"] == "CLERMONT BASKET"
