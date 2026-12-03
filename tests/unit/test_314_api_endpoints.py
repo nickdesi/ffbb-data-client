@@ -320,6 +320,101 @@ async def test_club_matches_meilisearch_fallback_is_exact():
 
 
 @pytest.mark.asyncio
+async def test_salle_from_meilisearch_indexes_partitions_and_caches():
+    from ffbb_data_client.helpers.meilisearch_fallback import (
+        clear_salles_cache,
+        salle_from_meilisearch,
+    )
+
+    clear_salles_cache()
+    docs_by_filter = {
+        "_geo.lat >= 48": [{"id": "6543", "libelle": "Gymnase Nord"}],
+        "_geo.lat >= 46 AND _geo.lat < 48": [],
+        "_geo.lat < 46": [
+            {
+                "id": "2001000011",
+                "libelle": "PETITE SALLE MAISON DES SPORTS",
+                "adresse": "Place des Bughes",
+            }
+        ],
+        "_geo.lat NOT EXISTS": [],
+    }
+    calls: list[str] = []
+
+    async def fake_search(index: str, body: dict):
+        assert index == "ffbbserver_salles"
+        flt = body["filter"]
+        calls.append(flt)
+        return docs_by_filter[flt]
+
+    try:
+        with patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.meili_search_async",
+            side_effect=fake_search,
+        ):
+            salle = await salle_from_meilisearch("2001000011")
+            assert salle is not None
+            assert salle["libelle"] == "PETITE SALLE MAISON DES SPORTS"
+            assert len(calls) == 4
+
+            # Second appel servi depuis le cache mémoire sans requêter Meilisearch
+            salle2 = await salle_from_meilisearch(6543)
+            assert salle2 is not None
+            assert salle2["libelle"] == "Gymnase Nord"
+            assert len(calls) == 4
+
+            assert await salle_from_meilisearch("999999999") is None
+            assert await salle_from_meilisearch("  ") is None
+    finally:
+        clear_salles_cache()
+
+
+@pytest.mark.asyncio
+async def test_salle_and_lives_endpoints_meilisearch_first_no_directus(monkeypatch):
+    monkeypatch.delenv("FFBB_ENABLE_DIRECTUS", raising=False)
+    transport = ASGITransport(app=app)
+
+    class FFBBDataClient:
+        get_salle_async = AsyncMock(side_effect=AssertionError("Directus interdit"))
+        get_lives_async = AsyncMock(side_effect=AssertionError("Directus interdit"))
+
+    fake_client = FFBBDataClient()
+    salle_doc = {
+        "id": "2001000011",
+        "libelle": "PETITE SALLE MAISON DES SPORTS",
+        "adresse": "Place des Bughes",
+        "commune": {"codePostal": "63000", "libelle": "CLERMONT-FERRAND"},
+    }
+
+    async def fake_salle_lookup(sid: str):
+        return salle_doc if sid == "2001000011" else None
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=fake_client),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.salle_from_meilisearch",
+            side_effect=fake_salle_lookup,
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_ok = await ac.get("/api/v1/salle/2001000011")
+            assert r_ok.status_code == 200
+            assert "max-age=86400" in r_ok.headers["Cache-Control"]
+            assert r_ok.json()["libelle"] == "PETITE SALLE MAISON DES SPORTS"
+
+            r_404 = await ac.get("/api/v1/salle/unknown-id")
+            assert r_404.status_code == 404
+
+            r_lives = await ac.get("/api/v1/lives")
+            assert r_lives.status_code == 200
+            assert r_lives.json() == []
+            assert r_lives.headers["Cache-Control"] == "no-store"
+
+    fake_client.get_salle_async.assert_not_awaited()
+    fake_client.get_lives_async.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_poule_unavailable_is_flagged_and_not_cached():
     transport = ASGITransport(app=app)
     mock_client = MagicMock()

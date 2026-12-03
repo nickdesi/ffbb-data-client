@@ -20,6 +20,7 @@ from ..config import (
     MEILISEARCH_INDEX_ENGAGEMENTS,
     MEILISEARCH_INDEX_ORGANISMES,
     MEILISEARCH_INDEX_RENCONTRES,
+    MEILISEARCH_INDEX_SALLES,
 )
 from .http_requests_utils import http_post_json_async
 from .poule_archive import archive_rencontres, load_archived_rencontres
@@ -695,3 +696,93 @@ async def club_rencontres_from_meilisearch(club_code: str) -> list[dict[str, Any
             "limit": 1000,
         },
     )
+
+
+# maxTotalHits Meilisearch = 5000 : on découpe ffbbserver_salles (~8020 docs) en 4 tranches.
+_SALLES_PARTITIONS = (
+    "_geo.lat >= 48",
+    "_geo.lat >= 46 AND _geo.lat < 48",
+    "_geo.lat < 46",
+    "_geo.lat NOT EXISTS",
+)
+_SALLES_FIELDS = [
+    "id",
+    "numero",
+    "libelle",
+    "libelle2",
+    "adresse",
+    "adresseComplement",
+    "capaciteSpectateur",
+    "telephone",
+    "mail",
+    "type",
+    "cartographie",
+    "commune",
+    "_geo",
+    "thumbnail",
+]
+_SALLES_TTL_S = 24 * 3600.0
+_SALLES_BY_ID: dict[str, dict[str, Any]] = {}
+_SALLES_BUILT_AT = 0.0
+_SALLES_LOCK: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+
+
+def _get_salles_lock() -> asyncio.Lock:
+    global _SALLES_LOCK
+    loop = asyncio.get_running_loop()
+    if _SALLES_LOCK is None or _SALLES_LOCK[0] is not loop:
+        _SALLES_LOCK = (loop, asyncio.Lock())
+    return _SALLES_LOCK[1]
+
+
+def clear_salles_cache() -> None:
+    """Vide le cache mémoire de l'index des salles (utile pour les tests)."""
+    global _SALLES_BY_ID, _SALLES_BUILT_AT
+    _SALLES_BY_ID = {}
+    _SALLES_BUILT_AT = 0.0
+
+
+async def _get_salles_index() -> dict[str, dict[str, Any]]:
+    global _SALLES_BY_ID, _SALLES_BUILT_AT
+    now = time.monotonic()
+    if _SALLES_BY_ID and (now - _SALLES_BUILT_AT) < _SALLES_TTL_S:
+        return _SALLES_BY_ID
+
+    async with _get_salles_lock():
+        now = time.monotonic()
+        if _SALLES_BY_ID and (now - _SALLES_BUILT_AT) < _SALLES_TTL_S:
+            return _SALLES_BY_ID
+        batches = await asyncio.gather(
+            *(
+                meili_search_async(
+                    MEILISEARCH_INDEX_SALLES,
+                    {
+                        "q": "",
+                        "filter": flt,
+                        "limit": 5000,
+                        "attributesToRetrieve": _SALLES_FIELDS,
+                    },
+                )
+                for flt in _SALLES_PARTITIONS
+            )
+        )
+        by_id: dict[str, dict[str, Any]] = {}
+        for hits in batches:
+            for doc in hits:
+                sid = str(doc.get("id") or "").strip()
+                if sid:
+                    by_id[sid] = doc
+        if by_id:
+            _SALLES_BY_ID = by_id
+            _SALLES_BUILT_AT = time.monotonic()
+    return _SALLES_BY_ID
+
+
+async def salle_from_meilisearch(salle_id: int | str) -> dict[str, Any] | None:
+    """Résout une salle par ID depuis l'index Meilisearch ffbbserver_salles (sans Directus)."""
+    sid = str(salle_id).strip()
+    if not sid:
+        return None
+    index = await _get_salles_index()
+    hit = index.get(sid)
+    return dict(hit) if hit is not None else None

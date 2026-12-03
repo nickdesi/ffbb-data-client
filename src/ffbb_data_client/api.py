@@ -719,12 +719,42 @@ async def resolve_exact_salle_address_async(
     if salle_id:
         try:
             s_id = getattr(salle_id, "id", None) or salle_id
-            salle = await client.get_salle_async(str(s_id))
-            if salle:
-                nom = getattr(salle, "libelle", "") or getattr(salle, "nom", "") or ""
-                adresse = getattr(salle, "adresse", "") or ""
-                cp = getattr(salle, "codePostal", "") or getattr(salle, "cp", "") or ""
-                ville = getattr(salle, "ville", "") or ""
+            if type(client).__name__ == "FFBBDataClient" and os.getenv(
+                "FFBB_ENABLE_DIRECTUS", "0"
+            ).lower() not in ("1", "true", "yes"):
+                from .helpers.meilisearch_fallback import salle_from_meilisearch
+
+                salle_hit = await salle_from_meilisearch(str(s_id))
+                if salle_hit:
+                    nom = str(
+                        salle_hit.get("libelle") or salle_hit.get("nom") or ""
+                    ).strip()
+                    adresse = str(salle_hit.get("adresse") or "").strip()
+                    commune = salle_hit.get("commune") or {}
+                    carto = salle_hit.get("cartographie") or {}
+                    if isinstance(commune, dict):
+                        cp = str(
+                            commune.get("codePostal")
+                            or commune.get("code_postal")
+                            or ""
+                        ).strip()
+                        ville = str(commune.get("libelle") or "").strip()
+                    if (not cp or not ville) and isinstance(carto, dict):
+                        cp = cp or str(carto.get("codePostal") or "").strip()
+                        ville = ville or str(carto.get("ville") or "").strip()
+            else:
+                salle = await client.get_salle_async(str(s_id))
+                if salle:
+                    nom = (
+                        getattr(salle, "libelle", "") or getattr(salle, "nom", "") or ""
+                    )
+                    adresse = getattr(salle, "adresse", "") or ""
+                    cp = (
+                        getattr(salle, "codePostal", "")
+                        or getattr(salle, "cp", "")
+                        or ""
+                    )
+                    ville = getattr(salle, "ville", "") or ""
         except Exception:
             logger.debug("Erreur lors de la récupération async des détails de la salle")
 
@@ -2088,9 +2118,14 @@ async def get_poule_classement(
     summary="Scores en direct du week-end (Lives)",
     response_description="Matchs en direct avec scores temps réel",
 )
-async def get_lives():
+async def get_lives(response: Response):
     """Retourne les matchs en direct avec score en temps réel sur l'ensemble des championnats."""
     client = get_client()
+    if type(client).__name__ == "FFBBDataClient" and os.getenv(
+        "FFBB_ENABLE_DIRECTUS", "0"
+    ).lower() not in ("1", "true", "yes"):
+        response.headers["Cache-Control"] = "no-store"
+        return []
     try:
         return await client.get_lives_async()
     except Exception as e:
@@ -2149,6 +2184,20 @@ async def get_salle_detail(
 ):
     """Retourne les informations complètes d'un gymnase (nom, rue, code postal, ville, cartographie)."""
     client = get_client()
+    if type(client).__name__ == "FFBBDataClient" and os.getenv(
+        "FFBB_ENABLE_DIRECTUS", "0"
+    ).lower() not in ("1", "true", "yes"):
+        from .helpers.meilisearch_fallback import salle_from_meilisearch
+
+        salle_hit = await salle_from_meilisearch(salle_id)
+        if not salle_hit:
+            raise HTTPException(
+                status_code=404, detail=f"Salle {salle_id} introuvable."
+            )
+        response.headers["Cache-Control"] = (
+            "public, max-age=86400, stale-while-revalidate=3600"
+        )
+        return salle_hit
     try:
         salle = await client.get_salle_async(salle_id)
         if not salle:
@@ -2162,6 +2211,15 @@ async def get_salle_detail(
     except HTTPException:
         raise
     except Exception as e:
+        if type(client).__name__ == "FFBBDataClient":
+            from .helpers.meilisearch_fallback import salle_from_meilisearch
+
+            salle_hit = await salle_from_meilisearch(salle_id)
+            if salle_hit:
+                response.headers["Cache-Control"] = (
+                    "public, max-age=86400, stale-while-revalidate=3600"
+                )
+                return salle_hit
         raise HTTPException(status_code=500, detail=str(e))
 
 
