@@ -1163,6 +1163,7 @@ def _merge_official_poule_rencontres_to_club(
         return False
 
     poule_meta: dict[str, dict[str, str]] = {}
+    poule_teams: dict[str, set[str]] = {}
     opp_logos: dict[str, str] = {}
     for m in matches_list:
         pid = str(m.get("pouleId") or "")
@@ -1172,6 +1173,8 @@ def _merge_official_poule_rencontres_to_club(
                 "poule": str(m.get("poule") or ""),
                 "competitionUrl": str(m.get("competitionUrl") or ""),
             }
+        if pid and m.get("team"):
+            poule_teams.setdefault(pid, set()).add(str(m["team"]))
         opp = _norm_team_label(str(m.get("opponent") or ""))
         logo = str(m.get("opponentLogo") or "")
         if opp and logo and opp not in opp_logos:
@@ -1182,6 +1185,7 @@ def _merge_official_poule_rencontres_to_club(
         if not pid or not rows:
             continue
         meta = poule_meta.get(pid) or {}
+        known_club_teams = poule_teams.get(pid) or set()
         for r in rows:
             if not isinstance(r, dict):
                 continue
@@ -1201,8 +1205,15 @@ def _merge_official_poule_rencontres_to_club(
             neq2 = str(r.get("nomEquipe2") or "").strip()
             if not neq1 or not neq2:
                 continue
-            m1 = teams_match(neq1, club_name) or teams_match_loose(neq1, club_name)
-            m2 = teams_match(neq2, club_name) or teams_match_loose(neq2, club_name)
+            # Match strict uniquement (club_name ou équipe officielle déjà connue
+            # dans la poule) : teams_match_loose inclurait d'autres clubs partageant
+            # la ville (ex: IE - CTC CLERMONT SUD GERGOVIE BASKET pour SCBA).
+            m1 = teams_match(neq1, club_name) or any(
+                teams_match(neq1, t) for t in known_club_teams
+            )
+            m2 = teams_match(neq2, club_name) or any(
+                teams_match(neq2, t) for t in known_club_teams
+            )
             if not m1 and not m2:
                 continue
             is_home = bool(m1 and not m2) or bool(m1 and m2)

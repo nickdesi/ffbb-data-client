@@ -1213,3 +1213,46 @@ def test_club_merge_does_not_confuse_similar_city_clubs():
     _merge_scorenco_club_events(cards, sc_ev, "STADE CLERMONTOIS BASKET AUVERGNE", None)
     assert len(cards) == 2
     assert cards[1]["opponent"] == "CLERMONT BASKET"
+
+
+def test_official_poule_merge_excludes_other_city_clubs():
+    from ffbb_data_client.api import _merge_official_poule_rencontres_to_club
+
+    pid = "200000003063634"
+    cards = [
+        {
+            "ffbbMatchId": "200000014942397",
+            "team": "STADE CLERMONTOIS BASKET AUVERGNE",
+            "opponent": "IE - NEULISE AL",
+            "dateISO": "2026-12-05",
+            "time": "17:00",
+            "location": "LE NEULIZIUM",
+            "isHome": False,
+            "pouleId": pid,
+            "competition": "RMU13 D2",
+            "poule": "Poule A",
+            "isPlayed": False,
+        }
+    ]
+    sr_rows = {
+        pid: [
+            {
+                "id": "200000014942398",
+                "numeroJournee": "7",
+                "nomEquipe1": "BASKET CLUB ARBRESLOIS - 1",
+                "nomEquipe2": "IE - CTC CLERMONT SUD GERGOVIE BASKET - BB COURNON D'AUVERGNE",
+                "date_rencontre": "2026-12-05T18:30:00",
+                "joue": 0,
+            }
+        ]
+    }
+    changed = _merge_official_poule_rencontres_to_club(
+        cards,
+        sr_rows,
+        "STADE CLERMONTOIS BASKET AUVERGNE",
+        None,
+        "2026-11-19",
+        "2027-06-30",
+    )
+    assert changed is False
+    assert len(cards) == 1
