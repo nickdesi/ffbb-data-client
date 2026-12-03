@@ -213,7 +213,13 @@ async def test_poule_from_meilisearch_merges_scorenco_hours_and_sr_salles():
     meili_poule_hit = {
         "id": "200000002897178",
         "nom": "Nationale Masculine 1",
-        "poules": [{"id": "200000003062744", "nom": "Poule INTER 2"}],
+        "poules": [
+            {
+                "id": "200000003062744",
+                "nom": "Poule INTER 2",
+                "engagements": [{"id": "e1", "nom": "BELLERIVE BASKET CLUB - 1"}],
+            }
+        ],
         "engagements": [],
     }
     meili_rencontre_j5 = {
@@ -321,6 +327,8 @@ async def test_poule_from_meilisearch_merges_scorenco_hours_and_sr_salles():
     assert by_j["5"]["location"] == "COMPLEXE SPORTIF GIDON, Aubière"
     assert by_j["6"]["date_rencontre"] == "2026-12-12T18:00:00"
     assert by_j["6"]["horaire"] == "18:00"
+    assert by_j["6"]["nomEquipe1"] == "BELLERIVE BASKET CLUB - 1"
+    assert by_j["6"]["nomEquipe2"] == "GERZAT BASKET - 1"
     assert by_j["7"]["salle"]["libelle"] == "GYMNASE GEORGES FUSTIER"
     assert "_salle_id" not in by_j["7"]
 
@@ -922,3 +930,106 @@ def test_merge_scorenco_club_events_fills_hour_on_engagement_label():
     assert len(matches) == 1
     assert matches[0]["time"] == "16:00"
     assert "Bellerive" in matches[0]["location"]
+
+
+def test_poule_scorenco_only_rows_take_official_team_names():
+    official = [
+        {
+            "id": "200000014898404",
+            "numeroJournee": "4",
+            "nomEquipe1": "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+            "nomEquipe2": "JEANNE D'ARC DE VICHY - 2",
+            "date_rencontre": "2026-11-28T15:30:00",
+            "joue": 1,
+            "resultatEquipe1": "63",
+            "resultatEquipe2": "44",
+        }
+    ]
+    sc_rows = [
+        {
+            "id": "sc_200000003062694_1",
+            "numeroJournee": "1",
+            "nomEquipe1": "JAV Vichy 3",
+            "nomEquipe2": "Stade Clermontois Basket Auvergne 2",
+            "date_rencontre": "2026-11-07T14:00:00",
+            "joue": 1,
+            "resultatEquipe1": "45",
+            "resultatEquipe2": "56",
+        },
+        {
+            "id": "sc_200000003062694_4",
+            "numeroJournee": "4",
+            "nomEquipe1": "Stade Clermontois Basket Auvergne 2",
+            "nomEquipe2": "JAV Vichy 3",
+            "date_rencontre": "2026-11-28T15:30:00",
+            "joue": 1,
+            "resultatEquipe1": "63",
+            "resultatEquipe2": "44",
+        },
+    ]
+    sc_rows.append(
+        {
+            "id": "sc_200000003062694_9",
+            "numeroJournee": "2",
+            "nomEquipe1": "Equipe Inconnue",
+            "nomEquipe2": "JAV Vichy 3",
+            "date_rencontre": "2026-11-14T14:00:00",
+            "joue": 0,
+        }
+    )
+    aliases: dict[str, str] = {}
+    mf._merge_poule_rencontres(official, sc_rows, aliases)
+    mf._apply_team_aliases(official, aliases)
+
+    # La ligne dont une équipe n'a pas de nom FFBB est écartée, jamais archivée
+    assert len(official) == 2
+    assert [m["id"] for m in mf._official_only(official)] == ["200000014898404"]
+    teams = {m[k] for m in official for k in ("nomEquipe1", "nomEquipe2")}
+    assert teams == {
+        "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+        "JEANNE D'ARC DE VICHY - 2",
+    }
+
+
+def test_club_scorenco_only_card_takes_official_opponent_name():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    pid = "200000003062694"
+    cards = [
+        {
+            "ffbbMatchId": "200000014898404",
+            "team": "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+            "opponent": "JEANNE D'ARC DE VICHY - 2",
+            "dateISO": "2026-11-28",
+            "time": "15:30",
+            "location": "PETITE SALLE",
+            "isHome": True,
+            "pouleId": pid,
+            "isPlayed": True,
+        }
+    ]
+
+    def ev(eid: int, day: str, opp_role: str) -> dict:
+        ours = {
+            "role": "away" if opp_role == "home" else "home",
+            "is_team_of_club": 1,
+            "name_in_competition": "Stade Clermontois Basket Auvergne 2",
+        }
+        opp = {
+            "role": opp_role,
+            "is_team_of_club": 0,
+            "name_in_competition": "JAV Vichy 3",
+        }
+        return {
+            "id": eid,
+            "date": day,
+            "time": f"{day}T13:00:00+00:00",
+            "status": "scheduled",
+            "competition": {"fede_url": f"https://competitions.ffbb.com/x?poule={pid}"},
+            "teams": [ours, opp],
+        }
+
+    sc_ev = [ev(1, "2027-01-16", "home"), ev(4, "2026-11-28", "away")]
+    assert _merge_scorenco_club_events(cards, sc_ev, "SCBA", None) is True
+    assert len(cards) == 2
+    assert cards[1]["opponent"] == "JEANNE D'ARC DE VICHY - 2"

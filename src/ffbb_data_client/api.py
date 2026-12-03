@@ -1170,6 +1170,8 @@ def _merge_scorenco_club_events(
             opp_logos[opp] = logo
 
     changed = False
+    opp_aliases: dict[tuple[str, str], str] = {}
+    sc_cards: list[dict[str, Any]] = []
     for ev in sc_events:
         if not isinstance(ev, dict):
             continue
@@ -1285,6 +1287,9 @@ def _merge_scorenco_club_events(
                 if not known_time or (sc_hhmm and card_time == sc_hhmm):
                     existing = only
         if existing is not None:
+            existing_opp = str(existing.get("opponent") or "")
+            if pid and opp_name and existing_opp:
+                opp_aliases.setdefault((pid, _norm_team_label(opp_name)), existing_opp)
             if str(existing.get("time") or "") in ("", "00:00") and sc_hhmm:
                 existing["time"] = sc_hhmm
                 changed = True
@@ -1345,8 +1350,21 @@ def _merge_scorenco_club_events(
         if opp_logo:
             card["opponentLogo"] = opp_logo
         matches_list.append(card)
+        sc_cards.append(card)
         changed = True
+
+    # Harmonise les adversaires Score'n'co avec le nom officiel FFBB appris dans la même poule
+    for card in sc_cards:
+        official = opp_aliases.get(
+            (str(card.get("pouleId") or ""), _norm_team_label(card["opponent"]))
+        )
+        if official:
+            card["opponent"] = official
     return changed
+
+
+def _norm_team_label(name: str) -> str:
+    return " ".join(str(name or "").upper().split())
 
 
 def _filter_club_matches(

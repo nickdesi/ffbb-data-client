@@ -35,6 +35,7 @@ from .scorenco_fallback import (
     _token_stem_hit,
     fetch_scorenco_poule_rencontres,
     teams_match,
+    teams_match_loose,
     teams_numeric_conflict,
 )
 
@@ -523,10 +524,83 @@ def _fixture_score(cand: dict[str, Any], inc: dict[str, Any]) -> float:
     return score
 
 
-def _merge_poule_rencontres(
-    rencontres: list[dict[str, Any]], incoming: list[dict[str, Any]]
+def _is_scorenco(m: dict[str, Any]) -> bool:
+    return str(m.get("id") or "").startswith("sc_")
+
+
+def _record_team_aliases(
+    aliases: dict[str, str] | None,
+    sc_row: dict[str, Any],
+    official_row: dict[str, Any],
 ) -> None:
-    """Fusionne une source externe (Score'n'co, SportsRegions, Archive SQLite) sans écraser les données officielles."""
+    if aliases is None:
+        return
+    for k in ("nomEquipe1", "nomEquipe2"):
+        sc_name = str(sc_row.get(k) or "")
+        official = str(official_row.get(k) or "")
+        if sc_name and official:
+            aliases.setdefault(_norm_team(sc_name), official)
+
+
+def _apply_team_aliases(
+    rencontres: list[dict[str, Any]],
+    aliases: dict[str, str],
+    extra_official: list[str] | None = None,
+) -> None:
+    """Impose les noms FFBB aux rencontres Score'n'co (la FFBB fait foi).
+
+    Chaque équipe Score'n'co est renommée via les appariements appris ou un nom
+    officiel unique compatible ; une rencontre dont une équipe reste sans nom
+    officiel est écartée. Sans aucune référence officielle, rien n'est modifié.
+    """
+    official = {
+        str(m.get(k) or "")
+        for m in rencontres
+        if not _is_scorenco(m)
+        for k in ("nomEquipe1", "nomEquipe2")
+        if m.get(k)
+    }
+    official.update(n for n in (extra_official or []) if n)
+    if not official:
+        return
+
+    def _to_official(name: str) -> str | None:
+        alias = aliases.get(_norm_team(name))
+        if alias:
+            return alias
+        for matcher in (teams_match, teams_match_loose):
+            cands = [o for o in official if matcher(o, name)]
+            if cands:
+                return cands[0] if len(cands) == 1 else None
+        return None
+
+    kept: list[dict[str, Any]] = []
+    for m in rencontres:
+        if _is_scorenco(m):
+            n1 = _to_official(str(m.get("nomEquipe1") or ""))
+            n2 = _to_official(str(m.get("nomEquipe2") or ""))
+            if not n1 or not n2 or n1 == n2:
+                continue
+            m["nomEquipe1"], m["nomEquipe2"] = n1, n2
+        kept.append(m)
+    rencontres[:] = kept
+
+
+def _official_only(rencontres: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rencontres archivables : jamais de ligne Score'n'co (source non officielle)."""
+    return [m for m in rencontres if not _is_scorenco(m)]
+
+
+def _merge_poule_rencontres(
+    rencontres: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+    aliases: dict[str, str] | None = None,
+) -> None:
+    """Fusionne une source externe (Score'n'co, SportsRegions, Archive SQLite) sans écraser les données officielles.
+
+    ``aliases`` collecte les correspondances nom Score'n'co -> nom officiel afin
+    d'harmoniser ensuite les rencontres Score'n'co sans équivalent officiel.
+    """
     if not incoming:
         return
     by_key: dict[tuple[str, str, str], dict[str, Any]] = {
@@ -582,6 +656,11 @@ def _merge_poule_rencontres(
             by_key[key] = inc
             by_jour.setdefault(jour, []).append(inc)
             continue
+
+        if _is_scorenco(inc) and not _is_scorenco(existing):
+            _record_team_aliases(aliases, inc, existing)
+        elif _is_scorenco(existing) and not _is_scorenco(inc):
+            _record_team_aliases(aliases, existing, inc)
 
         if int(existing.get("joue") or 0) == 0 and int(inc.get("joue") or 0) == 1:
             existing["joue"] = 1
@@ -647,14 +726,16 @@ async def poule_from_meilisearch(
             fetch_sportsregions_poule_rencontres(pid),
         )
         await _resolve_sportsregions_salles(sr_only)
-        archived_only = load_archived_rencontres(pid)
+        archived_only = _official_only(load_archived_rencontres(pid))
         if not sc_only and not sr_only and not archived_only:
             return None
-        _merge_poule_rencontres(rencontres, sc_only)
-        _merge_poule_rencontres(rencontres, sr_only)
-        _merge_poule_rencontres(rencontres, archived_only)
-        if sc_only or sr_only:
-            archive_rencontres(pid, rencontres)
+        aliases: dict[str, str] = {}
+        _merge_poule_rencontres(rencontres, sr_only, aliases)
+        _merge_poule_rencontres(rencontres, archived_only, aliases)
+        _merge_poule_rencontres(rencontres, sc_only, aliases)
+        _apply_team_aliases(rencontres, aliases)
+        if sr_only:
+            archive_rencontres(pid, _official_only(rencontres))
     else:
         rencontres_raw: list[dict[str, Any]] = []
         if cid and poule_nom:
@@ -737,13 +818,21 @@ async def poule_from_meilisearch(
             fetch_sportsregions_poule_rencontres(pid, cid),
         )
         await _resolve_sportsregions_salles(sr_rencontres)
-        archived_rencontres = load_archived_rencontres(pid, cid)
-        _merge_poule_rencontres(rencontres, sc_rencontres)
-        _merge_poule_rencontres(rencontres, sr_rencontres)
-        _merge_poule_rencontres(rencontres, archived_rencontres)
+        archived_rencontres = _official_only(load_archived_rencontres(pid, cid))
+        team_aliases: dict[str, str] = {}
+        _merge_poule_rencontres(rencontres, sr_rencontres, team_aliases)
+        _merge_poule_rencontres(rencontres, archived_rencontres, team_aliases)
+        _merge_poule_rencontres(rencontres, sc_rencontres, team_aliases)
+        engagement_names = [
+            str(e.get("nom") or "")
+            for e in (poule_entry or {}).get("engagements") or []
+            if isinstance(e, dict)
+        ]
+        _apply_team_aliases(rencontres, team_aliases, engagement_names)
 
-        if rencontres:
-            archive_rencontres(pid, rencontres)
+        official_rows = _official_only(rencontres)
+        if official_rows:
+            archive_rencontres(pid, official_rows)
 
     rencontres.sort(
         key=lambda m: (
