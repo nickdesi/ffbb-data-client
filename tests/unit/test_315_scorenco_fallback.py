@@ -449,6 +449,14 @@ async def test_get_club_matches_enriches_beyond_meilisearch_window(monkeypatch):
             "ffbb_data_client.api.fetch_scorenco_club_events",
             AsyncMock(return_value=sc_events),
         ),
+        patch(
+            "ffbb_data_client.api.fetch_sportsregions_poule_rencontres",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "ffbb_data_client.api.load_archived_rencontres",
+            return_value=[],
+        ),
     ):
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             r = await ac.get("/api/v1/club/9326/matches?team=U13%20M2")
@@ -1033,3 +1041,132 @@ def test_club_scorenco_only_card_takes_official_opponent_name():
     assert _merge_scorenco_club_events(cards, sc_ev, "SCBA", None) is True
     assert len(cards) == 2
     assert cards[1]["opponent"] == "JEANNE D'ARC DE VICHY - 2"
+
+
+def test_club_sportsregions_official_names_enriched_by_scorenco():
+    from ffbb_data_client.api import (
+        _merge_official_poule_rencontres_to_club,
+        _merge_scorenco_club_events,
+    )
+
+    pid = "200000003062694"
+    cards = [
+        {
+            "ffbbMatchId": "200000014898404",
+            "team": "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+            "opponent": "JEANNE D'ARC DE VICHY - 2",
+            "dateISO": "2026-11-28",
+            "time": "15:30",
+            "location": "PETITE SALLE",
+            "isHome": True,
+            "pouleId": pid,
+            "competition": "Départementale masculine U13",
+            "poule": "Poule HAUTE 1",
+            "isPlayed": True,
+        }
+    ]
+    sr_rows = {
+        pid: [
+            {
+                "id": f"sr_{pid}_j6",
+                "numeroJournee": "6",
+                "nomEquipe1": "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+                "nomEquipe2": "US CHAURIAT VERTAIZON - 2",
+                "date_rencontre": "2026-12-12T00:00:00",
+                "joue": 0,
+            }
+        ]
+    }
+    assert (
+        _merge_official_poule_rencontres_to_club(
+            cards,
+            sr_rows,
+            "STADE CLERMONTOIS BASKET AUVERGNE",
+            "/api/v1/assets/scba",
+            "2026-11-19",
+            "2027-06-30",
+        )
+        is True
+    )
+    assert len(cards) == 2
+    assert cards[1]["ffbbMatchId"] == f"sr_{pid}_j6"
+    assert cards[1]["opponent"] == "US CHAURIAT VERTAIZON - 2"
+    assert cards[1]["time"] == "00:00"
+
+    sc_ev = [
+        {
+            "id": 15936057,
+            "date": "2026-12-12",
+            "time": "2026-12-12T14:30:00+00:00",
+            "status": "to_come",
+            "competition": {"fede_url": f"https://competitions.ffbb.com/x?poule={pid}"},
+            "place": {"name": "PETITE SALLE MAISON DES SPORTS"},
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 1,
+                    "name_in_competition": "Stade Clermontois Basket Auvergne 2",
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 0,
+                    "name_in_competition": "US Chauriat Vertaizon 2",
+                },
+            ],
+        }
+    ]
+    assert (
+        _merge_scorenco_club_events(
+            cards, sc_ev, "STADE CLERMONTOIS BASKET AUVERGNE", "/api/v1/assets/scba"
+        )
+        is True
+    )
+    assert len(cards) == 2
+    assert cards[1]["ffbbMatchId"] == f"sr_{pid}_j6"
+    assert cards[1]["opponent"] == "US CHAURIAT VERTAIZON - 2"
+    assert cards[1]["time"] == "15:30"
+    assert "PETITE SALLE" in cards[1]["location"]
+
+
+def test_club_merge_dedupes_aberrant_scorenco_opponent_on_same_slot():
+    from ffbb_data_client.api import _merge_scorenco_club_events
+
+    pid = "200000003062668"
+    cards = [
+        {
+            "ffbbMatchId": "200000014897646",
+            "team": "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+            "opponent": "US ISSOIRE - 1",
+            "dateISO": "2026-12-05",
+            "time": "13:30",
+            "location": "PETITE SALLE",
+            "isHome": True,
+            "pouleId": pid,
+            "isPlayed": False,
+        }
+    ]
+    sc_ev = [
+        {
+            "id": 15936204,
+            "date": "2026-12-05",
+            "time": "2026-12-05T12:30:00+00:00",
+            "status": "to_come",
+            "competition": {"fede_url": f"https://competitions.ffbb.com/x?poule={pid}"},
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 1,
+                    "name_in_competition": "Stade Clermontois Basket Auvergne 2",
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 0,
+                    "name_in_competition": "U11 M1",
+                },
+            ],
+        }
+    ]
+    _merge_scorenco_club_events(cards, sc_ev, "STADE CLERMONTOIS BASKET AUVERGNE", None)
+    assert len(cards) == 1
+    assert cards[0]["ffbbMatchId"] == "200000014897646"
+    assert cards[0]["opponent"] == "US ISSOIRE - 1"

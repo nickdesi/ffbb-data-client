@@ -35,9 +35,11 @@ from .config import API_FFBB_BASE_URL
 from .helpers.club_acronyms import resolve_club_acronym
 from .helpers.meilisearch_fallback import (
     club_rencontres_from_meilisearch,
+    fetch_sportsregions_poule_rencontres,
     organisme_from_meilisearch,
 )
 from .helpers.normalization import parse_categorie
+from .helpers.poule_archive import load_archived_rencontres
 from .helpers.scorenco_fallback import (
     extract_poule_id_from_fede_url,
     fetch_scorenco_club_events,
@@ -1144,6 +1146,157 @@ def _meili_hit_to_match_card(
     return card
 
 
+def _merge_official_poule_rencontres_to_club(
+    matches_list: list[dict[str, Any]],
+    poule_rencontres_by_pid: dict[str, list[dict[str, Any]]],
+    club_name: str,
+    club_logo_url: str | None,
+    date_min_iso: str,
+    date_max_iso: str,
+) -> bool:
+    """Complète ``matches_list`` avec les rencontres officielles FFBB (SportsRegions / archive).
+
+    Appelée avant Score'n'co pour que les journées hors fenêtre Meilisearch portent
+    les noms d'équipes officiels FFBB ; Score'n'co ne fait ensuite qu'enrichir horaires/salles.
+    """
+    if not poule_rencontres_by_pid:
+        return False
+
+    poule_meta: dict[str, dict[str, str]] = {}
+    opp_logos: dict[str, str] = {}
+    for m in matches_list:
+        pid = str(m.get("pouleId") or "")
+        if pid and pid not in poule_meta:
+            poule_meta[pid] = {
+                "competition": str(m.get("competition") or ""),
+                "poule": str(m.get("poule") or ""),
+                "competitionUrl": str(m.get("competitionUrl") or ""),
+            }
+        opp = _norm_team_label(str(m.get("opponent") or ""))
+        logo = str(m.get("opponentLogo") or "")
+        if opp and logo and opp not in opp_logos:
+            opp_logos[opp] = logo
+
+    changed = False
+    for pid, rows in poule_rencontres_by_pid.items():
+        if not pid or not rows:
+            continue
+        meta = poule_meta.get(pid) or {}
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            rid = str(r.get("id") or "")
+            if not rid or rid.startswith("sc_"):
+                continue
+            dt_r = str(r.get("date_rencontre") or r.get("date") or "")
+            d_iso = dt_r[:10]
+            if not d_iso or d_iso == "1970-01-01":
+                continue
+            if (date_min_iso and d_iso < date_min_iso) or (
+                date_max_iso and d_iso > date_max_iso
+            ):
+                continue
+
+            neq1 = str(r.get("nomEquipe1") or "").strip()
+            neq2 = str(r.get("nomEquipe2") or "").strip()
+            if not neq1 or not neq2:
+                continue
+            m1 = teams_match(neq1, club_name) or teams_match_loose(neq1, club_name)
+            m2 = teams_match(neq2, club_name) or teams_match_loose(neq2, club_name)
+            if not m1 and not m2:
+                continue
+            is_home = bool(m1 and not m2) or bool(m1 and m2)
+            team_label = neq1 if is_home else neq2
+            opp_name = neq2 if is_home else neq1
+
+            r1_raw = r.get("resultatEquipe1")
+            r2_raw = r.get("resultatEquipe2")
+            r1_int = (
+                int(r1_raw)
+                if r1_raw is not None and str(r1_raw).lstrip("-").isdigit()
+                else None
+            )
+            r2_int = (
+                int(r2_raw)
+                if r2_raw is not None and str(r2_raw).lstrip("-").isdigit()
+                else None
+            )
+            is_played = (
+                bool(r.get("joue")) and r1_int is not None and r2_int is not None
+            )
+            horaire = str(r.get("horaire") or "").strip()
+            if not horaire and len(dt_r) >= 16 and dt_r[11:16] not in ("", "00:00"):
+                horaire = dt_r[11:16]
+            location = str(r.get("location") or "").strip() or _meili_salle_location(
+                r.get("salle")
+            )
+
+            existing = next(
+                (
+                    card
+                    for card in matches_list
+                    if card.get("ffbbMatchId") == rid
+                    or (
+                        card.get("dateISO") == d_iso
+                        and card.get("pouleId") == pid
+                        and bool(card.get("isHome")) == is_home
+                        and (
+                            teams_match(str(card.get("opponent") or ""), opp_name)
+                            or teams_match_loose(
+                                str(card.get("opponent") or ""), opp_name
+                            )
+                        )
+                    )
+                ),
+                None,
+            )
+            if existing is not None:
+                if not existing.get("round") and r.get("numeroJournee"):
+                    existing["round"] = str(r.get("numeroJournee"))
+                    changed = True
+                if not existing.get("isPlayed") and is_played:
+                    existing["isPlayed"] = True
+                    existing["scoreEquipe1"] = r1_int
+                    existing["scoreEquipe2"] = r2_int
+                    existing["scoreLocal"] = r1_int if is_home else r2_int
+                    existing["scoreOpponent"] = r2_int if is_home else r1_int
+                    changed = True
+                continue
+
+            card: dict[str, Any] = {
+                "ffbbMatchId": rid,
+                "team": team_label,
+                "opponent": opp_name,
+                "date": format_french_date(d_iso),
+                "dateISO": d_iso,
+                "time": horaire or "00:00",
+                "location": location,
+                "isHome": is_home,
+                "competition": meta.get("competition", ""),
+                "poule": meta.get("poule", ""),
+                "pouleId": pid,
+                "round": str(r.get("numeroJournee") or "") or None,
+                "isPlayed": is_played,
+                "scoreLocal": (r1_int if is_home else r2_int) if is_played else None,
+                "scoreOpponent": (r2_int if is_home else r1_int) if is_played else None,
+                "scoreEquipe1": r1_int if is_played else None,
+                "scoreEquipe2": r2_int if is_played else None,
+                "competitionUrl": meta.get("competitionUrl", ""),
+                "teamLogo": club_logo_url,
+            }
+            opp_logo = opp_logos.get(_norm_team_label(opp_name))
+            if not opp_logo:
+                for known_opp, known_logo in opp_logos.items():
+                    if teams_match(known_opp, opp_name):
+                        opp_logo = known_logo
+                        break
+            if opp_logo:
+                card["opponentLogo"] = opp_logo
+            matches_list.append(card)
+            changed = True
+    return changed
+
+
 def _merge_scorenco_club_events(
     matches_list: list[dict[str, Any]],
     sc_events: list[dict[str, Any]],
@@ -1156,6 +1309,7 @@ def _merge_scorenco_club_events(
 
     poule_meta: dict[str, dict[str, str]] = {}
     opp_logos: dict[str, str] = {}
+    official_opps_by_poule: dict[str, set[str]] = {}
     for m in matches_list:
         pid = str(m.get("pouleId") or "")
         if pid and pid not in poule_meta:
@@ -1164,7 +1318,10 @@ def _merge_scorenco_club_events(
                 "poule": str(m.get("poule") or ""),
                 "team": str(m.get("team") or ""),
             }
-        opp = " ".join(str(m.get("opponent") or "").upper().split())
+        opp_raw = str(m.get("opponent") or "").strip()
+        if pid and opp_raw and not str(m.get("ffbbMatchId") or "").startswith("sc_"):
+            official_opps_by_poule.setdefault(pid, set()).add(opp_raw)
+        opp = " ".join(opp_raw.upper().split())
         logo = str(m.get("opponentLogo") or "")
         if opp and logo and opp not in opp_logos:
             opp_logos[opp] = logo
@@ -1286,6 +1443,23 @@ def _merge_scorenco_club_events(
                 # que c'est le même match : ne pas transférer salle, score ni statut.
                 if not known_time or (sc_hhmm and card_time == sc_hhmm):
                     existing = only
+        if existing is None and pid:
+            # Repli créneau équipe : dans une même poule, une équipe du club ne joue
+            # pas deux matchs différents le même jour au même statut domicile/extérieur
+            # et à la même heure (couvre les libellés Score'n'co aberrants ex: « U11 M1 »).
+            same_team_slot = [
+                card
+                for card in same_day
+                if card.get("pouleId") == pid
+                and bool(card.get("isHome")) == is_home
+                and teams_match(str(card.get("team") or ""), team_label)
+                and (
+                    str(card.get("time") or "") in ("", "00:00")
+                    or (sc_hhmm and str(card.get("time") or "") == sc_hhmm)
+                )
+            ]
+            if len(same_team_slot) == 1:
+                existing = same_team_slot[0]
         if existing is not None:
             existing_opp = str(existing.get("opponent") or "")
             if pid and opp_name and existing_opp:
@@ -1355,9 +1529,15 @@ def _merge_scorenco_club_events(
 
     # Harmonise les adversaires Score'n'co avec le nom officiel FFBB appris dans la même poule
     for card in sc_cards:
-        official = opp_aliases.get(
-            (str(card.get("pouleId") or ""), _norm_team_label(card["opponent"]))
-        )
+        cpid = str(card.get("pouleId") or "")
+        official = opp_aliases.get((cpid, _norm_team_label(card["opponent"])))
+        if not official and cpid:
+            known = official_opps_by_poule.get(cpid) or set()
+            for matcher in (teams_match, teams_match_loose):
+                cands = [o for o in known if matcher(o, card["opponent"])]
+                if cands:
+                    official = cands[0] if len(cands) == 1 else None
+                    break
         if official:
             card["opponent"] = official
     return changed
@@ -1543,6 +1723,46 @@ async def get_club_matches(
                     date_end=sc_de,
                     poule_ids=sc_poule_ids,
                 )
+
+        # Compléter hors fenêtre Meilisearch avec les sources officielles FFBB
+        # (SportsRegions + archive SQLite officielle) AVANT Score'n'co pour que
+        # les noms d'équipes FFBB fassent toujours foi.
+        active_pids = list(
+            dict.fromkeys(
+                [str(m.get("pouleId") or "") for m in matches_list if m.get("pouleId")]
+                + [
+                    extract_poule_id_from_fede_url(
+                        (ev.get("competition") or {}).get("fede_url")
+                        if isinstance(ev.get("competition"), dict)
+                        else None
+                    )
+                    for ev in sc_events
+                    if isinstance(ev, dict)
+                ]
+            )
+        )
+        active_pids = [p for p in active_pids if p]
+        if active_pids:
+            sr_results = await asyncio.gather(
+                *(fetch_sportsregions_poule_rencontres(p) for p in active_pids),
+                return_exceptions=True,
+            )
+            poule_rows_by_pid: dict[str, list[dict[str, Any]]] = {}
+            for active_pid, sr_res in zip(active_pids, sr_results, strict=False):
+                rows: list[dict[str, Any]] = []
+                if isinstance(sr_res, list):
+                    rows.extend(sr_res)
+                rows.extend(load_archived_rencontres(active_pid))
+                if rows:
+                    poule_rows_by_pid[active_pid] = rows
+            _merge_official_poule_rencontres_to_club(
+                matches_list,
+                poule_rows_by_pid,
+                club_name,
+                club_logo_url,
+                sc_ds[:10],
+                sc_de[:10],
+            )
 
         sc_enriched = _merge_scorenco_club_events(
             matches_list, sc_events, club_name, club_logo_url
