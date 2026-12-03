@@ -32,6 +32,9 @@ from .poule_archive import (
 )
 
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
+_POULE_COMP_INDEX_BUILT_AT = 0.0
+_POULE_COMP_INDEX_TTL_S = 21600.0
+_POULE_COMP_INDEX_LOCK: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 # pid -> (cached_at_monotonic, rencontres, ttl_seconds)
 _SPORTSREGIONS_CACHE: dict[str, tuple[float, list[dict[str, Any]], float]] = {}
 _SPORTSREGIONS_TTL_S = 900.0
@@ -266,6 +269,81 @@ def register_poule_competition(
         _POULE_TO_COMP_CACHE[pid] = (cid, str(poule_nom or "").strip())
 
 
+def _get_poule_comp_lock() -> asyncio.Lock:
+    global _POULE_COMP_INDEX_LOCK
+    loop = asyncio.get_running_loop()
+    if _POULE_COMP_INDEX_LOCK is None or _POULE_COMP_INDEX_LOCK[0] is not loop:
+        _POULE_COMP_INDEX_LOCK = (loop, asyncio.Lock())
+    return _POULE_COMP_INDEX_LOCK[1]
+
+
+def clear_poule_competition_cache() -> None:
+    """Vide le cache poule_id -> competition_id (utile pour les tests)."""
+    global _POULE_COMP_INDEX_BUILT_AT
+    _POULE_TO_COMP_CACHE.clear()
+    _POULE_COMP_INDEX_BUILT_AT = 0.0
+
+
+async def _ensure_poule_competition_cached(pid: str) -> tuple[str, str] | None:
+    """Résout poule_id -> (competition_id, poule_nom) à froid via ffbbserver_competitions."""
+    global _POULE_COMP_INDEX_BUILT_AT
+    cached = _POULE_TO_COMP_CACHE.get(pid)
+    if cached:
+        return cached
+    now = time.monotonic()
+    if (
+        _POULE_COMP_INDEX_BUILT_AT
+        and (now - _POULE_COMP_INDEX_BUILT_AT) < _POULE_COMP_INDEX_TTL_S
+    ):
+        return None
+    async with _get_poule_comp_lock():
+        cached = _POULE_TO_COMP_CACHE.get(pid)
+        if cached:
+            return cached
+        now = time.monotonic()
+        if (
+            _POULE_COMP_INDEX_BUILT_AT
+            and (now - _POULE_COMP_INDEX_BUILT_AT) < _POULE_COMP_INDEX_TTL_S
+        ):
+            return None
+        try:
+            comps = await meili_search_async(
+                MEILISEARCH_INDEX_COMPETITIONS,
+                {"q": "", "limit": 5000, "attributesToRetrieve": ["id", "poules"]},
+            )
+        except Exception:
+            return None
+        for comp in comps:
+            cid = str(comp.get("id") or "").strip()
+            if not cid:
+                continue
+            for p in comp.get("poules") or []:
+                if isinstance(p, dict) and p.get("id"):
+                    register_poule_competition(p["id"], cid, p.get("nom") or "")
+        if comps:
+            _POULE_COMP_INDEX_BUILT_AT = time.monotonic()
+    return _POULE_TO_COMP_CACHE.get(pid)
+
+
+def _format_salle_location(salle: Any) -> str:
+    if not isinstance(salle, dict):
+        return ""
+    raw_carto = salle.get("cartographie")
+    raw_commune = salle.get("commune")
+    carto: dict[str, Any] = raw_carto if isinstance(raw_carto, dict) else {}
+    commune: dict[str, Any] = raw_commune if isinstance(raw_commune, dict) else {}
+    cp = str(carto.get("codePostal") or commune.get("codePostal") or "").strip()
+    ville = str(carto.get("ville") or commune.get("libelle") or "").strip()
+    cp_ville = f"{cp} {ville}".strip()
+    parts = [
+        str(salle.get("libelle") or salle.get("nom") or "").strip(),
+        str(salle.get("adresse") or "").strip(),
+        str(salle.get("adresseComplement") or "").strip(),
+        cp_ville,
+    ]
+    return ", ".join(p for p in parts if p)
+
+
 async def meili_search_async(index: str, body: dict[str, Any]) -> list[dict[str, Any]]:
     base = (os.getenv("MEILISEARCH_URL") or MEILISEARCH_BASE_URL).rstrip("/")
     token = os.getenv(ENV_MEILISEARCH_TOKEN) or DEFAULT_FALLBACK_MEILISEARCH_TOKEN
@@ -351,6 +429,8 @@ async def poule_from_meilisearch(
         return None
 
     cached_meta = _POULE_TO_COMP_CACHE.get(pid)
+    if not cached_meta and not competition_id:
+        cached_meta = await _ensure_poule_competition_cached(pid)
     cid = (
         str(competition_id).strip()
         if competition_id
@@ -445,6 +525,13 @@ async def poule_from_meilisearch(
                 else (org2.get("logo") if isinstance(org2, dict) else "")
             )
 
+            dt_r = str(r.get("date_rencontre") or r.get("date") or "1970-01-01")
+            horaire = ""
+            if "T" in dt_r and len(dt_r) >= 16 and dt_r[11:16] != "00:00":
+                horaire = dt_r[11:16]
+            salle_obj = r.get("salle") if isinstance(r.get("salle"), dict) else None
+            location_str = _format_salle_location(salle_obj)
+
             rencontres.append(
                 {
                     "id": str(r.get("id") or ""),
@@ -459,9 +546,10 @@ async def poule_from_meilisearch(
                     "nomEquipe2": str(r.get("nomEquipe2") or ""),
                     "logoEquipe1": str(logo1 or ""),
                     "logoEquipe2": str(logo2 or ""),
-                    "date_rencontre": str(
-                        r.get("date_rencontre") or r.get("date") or "1970-01-01"
-                    ),
+                    "date_rencontre": dt_r,
+                    "horaire": horaire,
+                    "salle": salle_obj,
+                    "location": location_str,
                 }
             )
 

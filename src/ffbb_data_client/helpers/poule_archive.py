@@ -104,14 +104,24 @@ def _merge_payload(
         if key in ("joue", "resultatEquipe1", "resultatEquipe2"):
             continue
         if val not in ("", None):
-            # Ne remplace pas une vraie date par la date sentinelle 1970-01-01
-            if (
-                key == "date_rencontre"
-                and str(val).startswith("1970-01-01")
-                and str(merged.get(key) or "")
-                and not str(merged.get(key)).startswith("1970-01-01")
-            ):
-                continue
+            # Ne remplace pas une vraie date ni un vrai horaire par 1970-01-01 ou T00:00:00
+            if key == "date_rencontre":
+                prev_dt = str(merged.get(key) or "")
+                new_dt = str(val)
+                if (
+                    new_dt.startswith("1970-01-01")
+                    and prev_dt
+                    and not prev_dt.startswith("1970-01-01")
+                ):
+                    continue
+                if (
+                    len(new_dt) >= 19
+                    and new_dt[11:16] == "00:00"
+                    and len(prev_dt) >= 19
+                    and prev_dt[:10] == new_dt[:10]
+                    and prev_dt[11:16] != "00:00"
+                ):
+                    continue
             merged[key] = val
 
     if incoming_played or not existing_played:

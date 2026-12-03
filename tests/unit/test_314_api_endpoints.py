@@ -595,6 +595,98 @@ async def test_club_matches_meilisearch_team_filter():
 
 
 @pytest.mark.asyncio
+async def test_poule_cold_lookup_resolves_hours_and_salle():
+    from ffbb_data_client.helpers.meilisearch_fallback import (
+        clear_poule_competition_cache,
+        poule_from_meilisearch,
+    )
+    from ffbb_data_client.helpers.poule_archive import _merge_payload
+
+    clear_poule_competition_cache()
+
+    async def fake_search(index: str, body: dict):
+        if index == "ffbbserver_competitions":
+            return [
+                {
+                    "id": "200000002901288",
+                    "nom": "Départementale masculine U18 - Phase 2",
+                    "poules": [{"id": "200000003062744", "nom": "Poule INTER 2"}],
+                }
+            ]
+        if index == "ffbbserver_rencontres":
+            return [
+                {
+                    "id": "200000014897438",
+                    "numeroJournee": "5",
+                    "idPoule": {"id": "200000003062744", "nom": "Poule INTER 2"},
+                    "date_rencontre": "2026-12-06T13:30:00",
+                    "joue": False,
+                    "nomEquipe1": "AL AUBIERE",
+                    "nomEquipe2": "GERZAT BASKET",
+                    "salle": {
+                        "id": "727001010506",
+                        "libelle": "COMPLEXE SPORTIF GIDON",
+                        "adresse": "12 RUE DU MONT MOUCHET",
+                        "adresseComplement": "",
+                        "cartographie": {"codePostal": "63170", "ville": "Aubière"},
+                    },
+                }
+            ]
+        return []
+
+    try:
+        with (
+            patch(
+                "ffbb_data_client.helpers.meilisearch_fallback.meili_search_async",
+                side_effect=fake_search,
+            ),
+            patch(
+                "ffbb_data_client.helpers.meilisearch_fallback.fetch_sportsregions_poule_rencontres",
+                AsyncMock(return_value=[]),
+            ),
+            patch(
+                "ffbb_data_client.helpers.meilisearch_fallback.load_archived_rencontres",
+                return_value=[],
+            ),
+            patch(
+                "ffbb_data_client.helpers.meilisearch_fallback.archive_rencontres",
+                return_value=0,
+            ),
+        ):
+            poule = await poule_from_meilisearch("200000003062744")
+            assert poule is not None
+            assert poule["nom"] == "Poule INTER 2"
+            m = poule["rencontres"][0]
+            assert m["date_rencontre"] == "2026-12-06T13:30:00"
+            assert m["horaire"] == "13:30"
+            assert (
+                m["location"]
+                == "COMPLEXE SPORTIF GIDON, 12 RUE DU MONT MOUCHET, 63170 Aubière"
+            )
+            assert m["salle"]["libelle"] == "COMPLEXE SPORTIF GIDON"
+
+        merged = _merge_payload(
+            {
+                "date_rencontre": "2026-12-06T13:30:00",
+                "horaire": "13:30",
+                "location": "COMPLEXE SPORTIF GIDON, 12 RUE DU MONT MOUCHET, 63170 Aubière",
+            },
+            {
+                "date_rencontre": "2026-12-06T00:00:00",
+                "joue": 1,
+                "resultatEquipe1": "60",
+                "resultatEquipe2": "75",
+            },
+        )
+        assert merged["date_rencontre"] == "2026-12-06T13:30:00"
+        assert merged["horaire"] == "13:30"
+        assert merged["joue"] == 1
+        assert merged["resultatEquipe2"] == "75"
+    finally:
+        clear_poule_competition_cache()
+
+
+@pytest.mark.asyncio
 async def test_poule_unavailable_is_flagged_and_not_cached():
     transport = ASGITransport(app=app)
     mock_client = MagicMock()
