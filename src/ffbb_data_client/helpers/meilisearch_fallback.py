@@ -30,6 +30,7 @@ from .poule_archive import (
     load_archived_rencontre_by_id,
     load_archived_rencontres,
 )
+from .scorenco_fallback import fetch_scorenco_poule_rencontres, teams_match
 
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
 _POULE_COMP_INDEX_BUILT_AT = 0.0
@@ -53,6 +54,7 @@ _SR_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
 _SR_CELL_RE = re.compile(r"<t[hd][^>]*>(.*?)</t[hd]>", re.S | re.I)
 _SR_TAG_RE = re.compile(r"<[^>]+>")
 _SR_DATE_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
+_SR_SALLE_RE = re.compile(r"/salle/salle-(\d+)", re.I)
 
 
 def _norm_team(name: str) -> str:
@@ -131,23 +133,25 @@ def _parse_sportsregions_html(pid: str, page_html: str) -> list[dict[str, Any]]:
             sig = hashlib.sha256(
                 f"{pid}:{jour}:{_norm_team(t1)}:{_norm_team(t2)}".encode()
             ).hexdigest()[:12]
-            parsed.append(
-                {
-                    "id": f"sr_{pid}_{sig}",
-                    "numero": "",
-                    "numeroJournee": jour,
-                    "idPoule": pid,
-                    "competitionId": "",
-                    "resultatEquipe1": s1 if joue else "",
-                    "resultatEquipe2": s2 if joue else "",
-                    "joue": joue,
-                    "nomEquipe1": t1,
-                    "nomEquipe2": t2,
-                    "logoEquipe1": "",
-                    "logoEquipe2": "",
-                    "date_rencontre": f"{current_date_iso}T00:00:00",
-                }
-            )
+            item: dict[str, Any] = {
+                "id": f"sr_{pid}_{sig}",
+                "numero": "",
+                "numeroJournee": jour,
+                "idPoule": pid,
+                "competitionId": "",
+                "resultatEquipe1": s1 if joue else "",
+                "resultatEquipe2": s2 if joue else "",
+                "joue": joue,
+                "nomEquipe1": t1,
+                "nomEquipe2": t2,
+                "logoEquipe1": "",
+                "logoEquipe2": "",
+                "date_rencontre": f"{current_date_iso}T00:00:00",
+            }
+            m_salle = _SR_SALLE_RE.search(row_html)
+            if m_salle:
+                item["_salle_id"] = m_salle.group(1)
+            parsed.append(item)
     return parsed
 
 
@@ -424,6 +428,95 @@ async def competition_from_meilisearch(
     return comp
 
 
+async def _resolve_sportsregions_salles(items: list[dict[str, Any]]) -> None:
+    """Résout les liens ``/salle/salle-<id>`` SportsRegions via l'index Meilisearch des salles."""
+    salle_ids = [
+        str(m.get("_salle_id") or "")
+        for m in items
+        if m.get("_salle_id") and not m.get("salle")
+    ]
+    if not salle_ids:
+        for m in items:
+            m.pop("_salle_id", None)
+        return
+    try:
+        index = await _get_salles_index()
+    except Exception:
+        index = {}
+    for m in items:
+        sid = str(m.pop("_salle_id", "") or "")
+        if not sid or m.get("salle"):
+            continue
+        salle_doc = index.get(sid)
+        if salle_doc:
+            m["salle"] = dict(salle_doc)
+            if not m.get("location"):
+                m["location"] = _format_salle_location(salle_doc)
+
+
+def _merge_poule_rencontres(
+    rencontres: list[dict[str, Any]], incoming: list[dict[str, Any]]
+) -> None:
+    """Fusionne une source externe (Score'n'co, SportsRegions, Archive SQLite) sans écraser les données officielles."""
+    if not incoming:
+        return
+    by_key: dict[tuple[str, str, str], dict[str, Any]] = {
+        (
+            str(m.get("numeroJournee") or ""),
+            _norm_team(m.get("nomEquipe1") or ""),
+            _norm_team(m.get("nomEquipe2") or ""),
+        ): m
+        for m in rencontres
+    }
+    by_jour: dict[str, list[dict[str, Any]]] = {}
+    for m in rencontres:
+        by_jour.setdefault(str(m.get("numeroJournee") or ""), []).append(m)
+
+    for inc in incoming:
+        jour = str(inc.get("numeroJournee") or "")
+        t1 = str(inc.get("nomEquipe1") or "")
+        t2 = str(inc.get("nomEquipe2") or "")
+        key = (jour, _norm_team(t1), _norm_team(t2))
+        existing = by_key.get(key)
+        if existing is None:
+            for cand in by_jour.get(jour, ()):
+                if teams_match(str(cand.get("nomEquipe1") or ""), t1) and teams_match(
+                    str(cand.get("nomEquipe2") or ""), t2
+                ):
+                    existing = cand
+                    break
+        if existing is None:
+            rencontres.append(inc)
+            by_key[key] = inc
+            by_jour.setdefault(jour, []).append(inc)
+            continue
+
+        if int(existing.get("joue") or 0) == 0 and int(inc.get("joue") or 0) == 1:
+            existing["joue"] = 1
+            existing["resultatEquipe1"] = str(inc.get("resultatEquipe1") or "")
+            existing["resultatEquipe2"] = str(inc.get("resultatEquipe2") or "")
+
+        ex_dt = str(existing.get("date_rencontre") or "")
+        inc_dt = str(inc.get("date_rencontre") or "")
+        ex_hhmm = ex_dt[11:16] if len(ex_dt) >= 16 else ""
+        inc_hhmm = inc_dt[11:16] if len(inc_dt) >= 16 else ""
+        if (
+            inc_hhmm
+            and inc_hhmm != "00:00"
+            and (
+                not ex_dt or ex_dt.startswith("1970-01-01") or ex_hhmm in ("", "00:00")
+            )
+        ):
+            existing["date_rencontre"] = inc_dt
+            if inc.get("horaire") or not existing.get("horaire"):
+                existing["horaire"] = str(inc.get("horaire") or inc_hhmm)
+
+        if not existing.get("salle") and inc.get("salle"):
+            existing["salle"] = inc["salle"]
+        if not existing.get("location") and inc.get("location"):
+            existing["location"] = inc["location"]
+
+
 async def poule_from_meilisearch(
     poule_id: int | str,
     competition_id: int | str | None = None,
@@ -457,30 +550,18 @@ async def poule_from_meilisearch(
 
     rencontres: list[dict[str, Any]] = []
     if not cid and not poule_entry:
-        sr_only = await fetch_sportsregions_poule_rencontres(pid)
+        sc_only, sr_only = await asyncio.gather(
+            fetch_scorenco_poule_rencontres(pid),
+            fetch_sportsregions_poule_rencontres(pid),
+        )
+        await _resolve_sportsregions_salles(sr_only)
         archived_only = load_archived_rencontres(pid)
-        if not sr_only and not archived_only:
+        if not sc_only and not sr_only and not archived_only:
             return None
-        rencontres = list(sr_only)
-        if archived_only:
-            seen_keys = {
-                (
-                    str(m.get("numeroJournee") or ""),
-                    _norm_team(m.get("nomEquipe1") or ""),
-                    _norm_team(m.get("nomEquipe2") or ""),
-                )
-                for m in rencontres
-            }
-            for arch_m in archived_only:
-                key = (
-                    str(arch_m.get("numeroJournee") or ""),
-                    _norm_team(arch_m.get("nomEquipe1") or ""),
-                    _norm_team(arch_m.get("nomEquipe2") or ""),
-                )
-                if key not in seen_keys:
-                    rencontres.append(arch_m)
-                    seen_keys.add(key)
-        if sr_only:
+        _merge_poule_rencontres(rencontres, sc_only)
+        _merge_poule_rencontres(rencontres, sr_only)
+        _merge_poule_rencontres(rencontres, archived_only)
+        if sc_only or sr_only:
             archive_rencontres(pid, rencontres)
     else:
         rencontres_raw: list[dict[str, Any]] = []
@@ -558,48 +639,16 @@ async def poule_from_meilisearch(
                 }
             )
 
-        # Enrichissement SportsRegions : récupère les journées hors fenêtre glissante Meilisearch (J1, J2, J5, J6...)
-        sr_rencontres = await fetch_sportsregions_poule_rencontres(pid, cid)
-        by_key: dict[tuple[str, str, str], dict[str, Any]] = {
-            (
-                str(m.get("numeroJournee") or ""),
-                _norm_team(m.get("nomEquipe1") or ""),
-                _norm_team(m.get("nomEquipe2") or ""),
-            ): m
-            for m in rencontres
-        }
-        if sr_rencontres:
-            for sr_m in sr_rencontres:
-                key = (
-                    str(sr_m.get("numeroJournee") or ""),
-                    _norm_team(sr_m.get("nomEquipe1") or ""),
-                    _norm_team(sr_m.get("nomEquipe2") or ""),
-                )
-                existing = by_key.get(key)
-                if existing is None:
-                    rencontres.append(sr_m)
-                    by_key[key] = sr_m
-                elif existing.get("joue") == 0 and sr_m.get("joue") == 1:
-                    existing["joue"] = 1
-                    existing["resultatEquipe1"] = sr_m["resultatEquipe1"]
-                    existing["resultatEquipe2"] = sr_m["resultatEquipe2"]
-
-        # Archive SQLite persistante : conserve les journées sorties de la fenêtre Meilisearch (toute France)
+        # Enrichissement Score'n'co (horaires confirmés et lieux France entière) + SportsRegions + Archive SQLite
+        sc_rencontres, sr_rencontres = await asyncio.gather(
+            fetch_scorenco_poule_rencontres(pid, cid),
+            fetch_sportsregions_poule_rencontres(pid, cid),
+        )
+        await _resolve_sportsregions_salles(sr_rencontres)
         archived_rencontres = load_archived_rencontres(pid, cid)
-        for arch_m in archived_rencontres:
-            key = (
-                str(arch_m.get("numeroJournee") or ""),
-                _norm_team(arch_m.get("nomEquipe1") or ""),
-                _norm_team(arch_m.get("nomEquipe2") or ""),
-            )
-            existing = by_key.get(key)
-            if existing is None:
-                rencontres.append(arch_m)
-                by_key[key] = arch_m
-            elif existing.get("joue") == 0 and arch_m.get("joue") == 1:
-                existing["joue"] = 1
-                existing["resultatEquipe1"] = arch_m["resultatEquipe1"]
-                existing["resultatEquipe2"] = arch_m["resultatEquipe2"]
+        _merge_poule_rencontres(rencontres, sc_rencontres)
+        _merge_poule_rencontres(rencontres, sr_rencontres)
+        _merge_poule_rencontres(rencontres, archived_rencontres)
 
         if rencontres:
             archive_rencontres(pid, rencontres)

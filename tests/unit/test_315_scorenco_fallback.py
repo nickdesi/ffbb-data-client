@@ -1,0 +1,460 @@
+"""Unit tests for generic Score'n'co GraphQL fallback and SportsRegions salle enrichment."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from ffbb_data_client.api import app
+from ffbb_data_client.clients.ffbb_data_client import FFBBDataClient
+from ffbb_data_client.helpers import meilisearch_fallback as mf
+from ffbb_data_client.helpers import scorenco_fallback as sc
+
+
+@pytest.fixture(autouse=True)
+def _reset_caches(monkeypatch: pytest.MonkeyPatch):
+    sc.clear_scorenco_cache()
+    mf.clear_salles_cache()
+    mf.clear_poule_competition_cache()
+    monkeypatch.setenv("FFBB_ENABLE_SCORENCO", "1")
+    monkeypatch.setenv("FFBB_ENABLE_SPORTSREGIONS", "1")
+    yield
+    sc.clear_scorenco_cache()
+
+
+def test_scorenco_time_to_paris_converts_utc_and_preserves_midnight():
+    dt_winter, hh_winter = sc.scorenco_time_to_paris(
+        "2026-12-12", "2026-12-12T17:00:00+00:00"
+    )
+    assert dt_winter == "2026-12-12T18:00:00"
+    assert hh_winter == "18:00"
+
+    dt_summer, hh_summer = sc.scorenco_time_to_paris(
+        "2026-06-15", "2026-06-15T17:00:00Z"
+    )
+    assert dt_summer == "2026-06-15T19:00:00"
+    assert hh_summer == "19:00"
+
+    dt_tbd, hh_tbd = sc.scorenco_time_to_paris("2026-12-19", None)
+    assert dt_tbd == "2026-12-19T00:00:00"
+    assert hh_tbd == ""
+
+
+@pytest.mark.asyncio
+async def test_fetch_scorenco_poule_rencontres_parses_events_and_caches():
+    gql_payload = {
+        "competitions_competition": [
+            {
+                "id": 1242890,
+                "name": "Nationale Masculine 1 - Poule A",
+                "fede_url": "https://competitions.ffbb.com/ligues/fede/competitions/nm1?phase=200000002897178&poule=200000003054368",
+                "rounds": [
+                    {
+                        "id": 1,
+                        "rank": 12,
+                        "name": "12ème journée",
+                        "events": [
+                            {
+                                "id": 99001,
+                                "date": "2026-12-19",
+                                "time": "2026-12-19T19:00:00+00:00",
+                                "status": "to_come",
+                                "place": {
+                                    "id": 1094808,
+                                    "name": "HALLE DES SPORTS SAINT COME",
+                                    "address": "HALLE DES SPORTS SAINT COME Boulevard de l'Europe 13300 Salon-de-Provence",
+                                    "postal_code": "13300",
+                                    "city": {"name": "Salon-de-Provence"},
+                                },
+                                "playing_teams": [
+                                    {
+                                        "role": "home",
+                                        "score": None,
+                                        "team_in_season": {
+                                            "short_name": "SENIOR M1",
+                                            "team": {"name": "Pays Salonais Basket 13"},
+                                        },
+                                    },
+                                    {
+                                        "role": "away",
+                                        "score": None,
+                                        "team_in_season": {
+                                            "short_name": "SENIOR M1",
+                                            "team": {"name": "SCABB 2"},
+                                        },
+                                    },
+                                ],
+                            },
+                            {
+                                "id": 99002,
+                                "date": "2026-12-26",
+                                "time": None,
+                                "status": "to_come",
+                                "place": None,
+                                "playing_teams": [
+                                    {
+                                        "role": "home",
+                                        "score": None,
+                                        "team_in_season": {"team": {"name": "SCABB 2"}},
+                                    },
+                                    {
+                                        "role": "away",
+                                        "score": None,
+                                        "team_in_season": {
+                                            "team": {"name": "Pays Salonais Basket 13"}
+                                        },
+                                    },
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    mock_post = AsyncMock(return_value=gql_payload)
+    with patch.object(sc, "_post_graphql", mock_post):
+        first = await sc.fetch_scorenco_poule_rencontres("200000003054368", "999")
+        second = await sc.fetch_scorenco_poule_rencontres("200000003054368", "999")
+
+    assert mock_post.await_count == 1
+    assert len(first) == 2
+    assert second == first
+    assert first[0]["date_rencontre"] == "2026-12-19T20:00:00"
+    assert first[0]["horaire"] == "20:00"
+    assert first[0]["nomEquipe1"] == "Pays Salonais Basket 13"
+    assert first[0]["salle"]["commune"]["codePostal"] == "13300"
+    assert "Salon-de-Provence" in first[0]["location"]
+    assert first[1]["date_rencontre"] == "2026-12-26T00:00:00"
+    assert first[1]["horaire"] == ""
+
+
+@pytest.mark.asyncio
+async def test_resolve_scorenco_club_id_dept_and_poule_fallback():
+    async def fake_gql(query: str, variables: dict):
+        if "clubs_club" in query:
+            if "ACBB" in str(variables.get("name")):
+                return {
+                    "clubs_club": [
+                        {
+                            "id": 111,
+                            "name": "ACBB Basket",
+                            "department": {"code": "92"},
+                        },
+                        {
+                            "id": 222,
+                            "name": "ACBB Basket",
+                            "department": {"code": "75"},
+                        },
+                    ]
+                }
+            return {"clubs_club": []}
+        return {
+            "competitions_competition": [
+                {
+                    "id": 55,
+                    "fede_url": "https://competitions.ffbb.com/ligues/ara/competitions/pnm?phase=1&poule=200000003055513",
+                    "rounds": [
+                        {
+                            "events": [
+                                {
+                                    "playing_teams": [
+                                        {
+                                            "team_in_season": {
+                                                "team": {
+                                                    "name": "CS Pont du Château",
+                                                    "club": {
+                                                        "id": 130875,
+                                                        "name": "CS Pont du Château",
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                }
+            ]
+        }
+
+    with patch.object(sc, "_post_graphql", side_effect=fake_gql):
+        cid_92 = await sc.resolve_scorenco_club_id("ACBB Basket", postal_code="92100")
+        cid_poule = await sc.resolve_scorenco_club_id(
+            "CLUB ACRONYME INTROUVABLE",
+            postal_code="63430",
+            sample_poule_id="200000003055513",
+            sample_team_name="CS PONT DU CHATEAU - 1",
+        )
+
+    assert cid_92 == 111
+    assert cid_poule == 130875
+
+
+@pytest.mark.asyncio
+async def test_scorenco_circuit_breaker_opens_on_503():
+    fake_client = MagicMock()
+    fake_client.is_closed = False
+    fake_client.post = AsyncMock(return_value=MagicMock(status_code=503))
+
+    with patch.object(sc, "_get_client", return_value=fake_client):
+        assert await sc._post_graphql("query { x }", {}) is None
+        assert await sc._post_graphql("query { x }", {}) is None
+
+    assert fake_client.post.await_count == 1
+    assert sc._CIRCUIT_STATE["unavailable_until"] > 0.0
+
+
+@pytest.mark.asyncio
+async def test_poule_from_meilisearch_merges_scorenco_hours_and_sr_salles():
+    meili_poule_hit = {
+        "id": "200000002897178",
+        "nom": "Nationale Masculine 1",
+        "poules": [{"id": "200000003062744", "nom": "Poule INTER 2"}],
+        "engagements": [],
+    }
+    meili_rencontre_j5 = {
+        "id": "5001",
+        "numeroJournee": "5",
+        "idPoule": {"id": "200000003062744", "nom": "Poule INTER 2"},
+        "competitionId": {"id": "200000002897178"},
+        "nomEquipe1": "AL AUBIERE - 1",
+        "nomEquipe2": "GERZAT BASKET - 1",
+        "date_rencontre": "2026-12-06T00:00:00",
+        "joue": False,
+        "salle": None,
+    }
+    sc_rencontres = [
+        {
+            "id": "sc_200000003062744_10",
+            "numero": "",
+            "numeroJournee": "5",
+            "idPoule": "200000003062744",
+            "competitionId": "200000002897178",
+            "resultatEquipe1": "",
+            "resultatEquipe2": "",
+            "joue": 0,
+            "nomEquipe1": "AL Aubière 1",
+            "nomEquipe2": "Gerzat Basket 1",
+            "logoEquipe1": "",
+            "logoEquipe2": "",
+            "date_rencontre": "2026-12-06T13:30:00",
+            "horaire": "13:30",
+            "salle": {"libelle": "COMPLEXE SPORTIF GIDON", "adresse": "Aubière"},
+            "location": "COMPLEXE SPORTIF GIDON, Aubière",
+        },
+        {
+            "id": "sc_200000003062744_11",
+            "numero": "",
+            "numeroJournee": "6",
+            "idPoule": "200000003062744",
+            "competitionId": "200000002897178",
+            "resultatEquipe1": "",
+            "resultatEquipe2": "",
+            "joue": 0,
+            "nomEquipe1": "Bellerive Basket Club 1",
+            "nomEquipe2": "Gerzat Basket 1",
+            "logoEquipe1": "",
+            "logoEquipe2": "",
+            "date_rencontre": "2026-12-12T18:00:00",
+            "horaire": "18:00",
+            "salle": {"libelle": "COSEC SALLE FRANCOIS BOULEZ", "adresse": "Bellerive"},
+            "location": "COSEC SALLE FRANCOIS BOULEZ, Bellerive",
+        },
+    ]
+    sr_html = """
+    <table>
+      <tr><td colspan="6">19/12/2026</td></tr>
+      <tr>
+        <td><a href="/ffbb/salle/salle-6543">Salle</a></td>
+        <td>7</td>
+        <td>GERZAT BASKET - 1</td>
+        <td>-</td>
+        <td>-</td>
+        <td>AL AUBIERE - 1</td>
+      </tr>
+    </table>
+    """
+    sr_parsed = mf._parse_sportsregions_html("200000003062744", sr_html)
+    assert sr_parsed[0]["_salle_id"] == "6543"
+
+    mf.register_poule_competition("200000003062744", "200000002897178", "Poule INTER 2")
+    salles_index = {
+        "6543": {
+            "id": "6543",
+            "libelle": "GYMNASE GEORGES FUSTIER",
+            "adresse": "Place Marcel Collange",
+            "commune": {"codePostal": "63360", "libelle": "Gerzat"},
+        }
+    }
+
+    async def fake_meili(index: str, body: dict):
+        if index == mf.MEILISEARCH_INDEX_COMPETITIONS:
+            return [meili_poule_hit]
+        if index == mf.MEILISEARCH_INDEX_RENCONTRES:
+            return [meili_rencontre_j5]
+        return []
+
+    with (
+        patch.object(mf, "meili_search_async", side_effect=fake_meili),
+        patch.object(
+            mf, "fetch_scorenco_poule_rencontres", AsyncMock(return_value=sc_rencontres)
+        ),
+        patch.object(
+            mf,
+            "fetch_sportsregions_poule_rencontres",
+            AsyncMock(return_value=sr_parsed),
+        ),
+        patch.object(mf, "_get_salles_index", AsyncMock(return_value=salles_index)),
+        patch.object(mf, "load_archived_rencontres", return_value=[]),
+        patch.object(mf, "archive_rencontres", return_value=0),
+    ):
+        poule = await mf.poule_from_meilisearch("200000003062744")
+
+    assert poule is not None
+    by_j = {str(r["numeroJournee"]): r for r in poule["rencontres"]}
+    assert by_j["5"]["date_rencontre"] == "2026-12-06T13:30:00"
+    assert by_j["5"]["horaire"] == "13:30"
+    assert by_j["5"]["location"] == "COMPLEXE SPORTIF GIDON, Aubière"
+    assert by_j["6"]["date_rencontre"] == "2026-12-12T18:00:00"
+    assert by_j["6"]["horaire"] == "18:00"
+    assert by_j["7"]["salle"]["libelle"] == "GYMNASE GEORGES FUSTIER"
+    assert "_salle_id" not in by_j["7"]
+
+
+@pytest.mark.asyncio
+async def test_get_club_matches_enriches_beyond_meilisearch_window(monkeypatch):
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "0")
+    mock_client = FFBBDataClient.__new__(FFBBDataClient)
+    org_hit = {
+        "id": "9326",
+        "code": "ARA0063074",
+        "nom": "STADE CLERMONTOIS BASKET AUVERGNE",
+        "commune": {"codePostal": "63000"},
+    }
+    meili_hits = [
+        {
+            "id": "200000014580001",
+            "date_rencontre": "2026-12-05T16:00:00",
+            "nomEquipe1": "ROYAT ORCINES - 1",
+            "nomEquipe2": "STADE CLERMONTOIS BASKET AUVERGNE - 2",
+            "idOrganismeEquipe1": {"code": "ARA0063099", "logo": {"id": "logo-royat"}},
+            "idOrganismeEquipe2": {"code": "ARA0063074"},
+            "idPoule": {"id": "200000003062694", "nom": "Poule HAUTE 1"},
+            "competitionId": {"nom": "Départementale masculine U13"},
+            "numeroJournee": "5",
+            "joue": False,
+            "salle": {
+                "libelle": "SALLE OMNISPORTS",
+                "adresse": "Route de Limoges",
+                "cartographie": {"codePostal": "63870", "ville": "Orcines"},
+            },
+        }
+    ]
+    sc_events = [
+        {
+            "id": 15936057,
+            "date": "2026-12-12",
+            "time": "2026-12-12T14:30:00+00:00",
+            "status": "to_come",
+            "level_name": "Départementale Masculine U13",
+            "round": {"rank": 6, "name": "6ème journée"},
+            "competition": {
+                "id": 1287734,
+                "name": "DMU13",
+                "fede_url": "https://competitions.ffbb.com/ligues/0063/competitions/dmu13?phase=1&poule=200000003062694",
+                "pool": "Poule HAUTE 1",
+            },
+            "place": {
+                "id": 1238097,
+                "name": "PETITE SALLE MAISON DES SPORTS Place des Bughes 63000 Clermont-Ferrand",
+                "address": "PETITE SALLE MAISON DES SPORTS Place des Bughes 63000 Clermont-Ferrand",
+                "postal_code": "63000",
+                "city": {"name": "Clermont-Ferrand"},
+            },
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 1,
+                    "name_in_club": "U13 M2",
+                    "name_in_competition": "Stade Clermontois Basket Auvergn",
+                    "score": None,
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 0,
+                    "name_in_club": "U13 M2",
+                    "name_in_competition": "US Chauriat Vertaizon 2",
+                    "logo": "https://media.scorenco.com/chauriat.png",
+                    "score": None,
+                },
+            ],
+        },
+        {
+            "id": 15936099,
+            "date": "2026-12-19",
+            "time": None,
+            "status": "to_come",
+            "level_name": "Départementale Masculine U13",
+            "round": {"rank": 7, "name": "7ème journée"},
+            "competition": {
+                "id": 1287734,
+                "name": "DMU13",
+                "fede_url": "https://competitions.ffbb.com/ligues/0063/competitions/dmu13?phase=1&poule=200000003062694",
+                "pool": "Poule HAUTE 1",
+            },
+            "place": None,
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 0,
+                    "name_in_club": "U13 M1",
+                    "name_in_competition": "ROYAT ORCINES - 1",
+                    "score": None,
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 1,
+                    "name_in_club": "U13 M2",
+                    "name_in_competition": "Stade Clermontois Basket Auvergn",
+                    "score": None,
+                },
+            ],
+        },
+    ]
+
+    transport = ASGITransport(app=app)
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.api.organisme_from_meilisearch",
+            AsyncMock(return_value=org_hit),
+        ),
+        patch(
+            "ffbb_data_client.api.club_rencontres_from_meilisearch",
+            AsyncMock(return_value=meili_hits),
+        ),
+        patch(
+            "ffbb_data_client.api.fetch_scorenco_club_events",
+            AsyncMock(return_value=sc_events),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/club/9326/matches?team=U13%20M2")
+
+    assert r.status_code == 200
+    assert r.headers.get("X-FFBB-Data-Source") == "meilisearch+scorenco"
+    body = r.json()
+    assert body["total"] == 3
+    m5, m6, m7 = body["matches"]
+    assert m5["dateISO"] == "2026-12-05"
+    assert m5["time"] == "16:00"
+    assert m6["dateISO"] == "2026-12-12"
+    assert m6["time"] == "15:30"
+    assert "PETITE SALLE MAISON DES SPORTS" in m6["location"]
+    assert m7["dateISO"] == "2026-12-19"
+    assert m7["time"] == "00:00"
+    assert m7["opponentLogo"] == "/api/v1/assets/logo-royat"

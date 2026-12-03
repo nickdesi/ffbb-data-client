@@ -38,6 +38,13 @@ from .helpers.meilisearch_fallback import (
     organisme_from_meilisearch,
 )
 from .helpers.normalization import parse_categorie
+from .helpers.scorenco_fallback import (
+    extract_poule_id_from_fede_url,
+    fetch_scorenco_club_events,
+    scorenco_place_to_salle,
+    scorenco_time_to_paris,
+    teams_match,
+)
 from .models.organismes_hit import OrganismesHit
 from .models.query_fields_manager import QueryFieldsManager
 from .utils.retry_utils import aclose_default_clients, waf_blocked_hosts
@@ -220,7 +227,7 @@ l'ensemble des données publiques de la **Fédération Française de BasketBall*
 - ⭐ **Code Source GitHub** : [`https://github.com/nickdesi/ffbb-data-client`](https://github.com/nickdesi/ffbb-data-client)
 - 📖 **Documentation Sphinx complète** : [`https://nickdesi.github.io/ffbb-data-client/`](https://nickdesi.github.io/ffbb-data-client/)
 """,
-    version="2.4.50",
+    version="2.4.51",
     contact={
         "name": "FFBB Data Client — Support & Open Data",
         "url": "https://github.com/nickdesi/ffbb-data-client/issues",
@@ -1135,6 +1142,171 @@ def _meili_hit_to_match_card(
     return card
 
 
+def _merge_scorenco_club_events(
+    matches_list: list[dict[str, Any]],
+    sc_events: list[dict[str, Any]],
+    club_name: str,
+    club_logo_url: str | None,
+) -> bool:
+    """Enrichit et complète ``matches_list`` avec les événements Score'n'co (hors fenêtre J+7)."""
+    if not sc_events:
+        return False
+
+    poule_meta: dict[str, dict[str, str]] = {}
+    opp_logos: dict[str, str] = {}
+    for m in matches_list:
+        pid = str(m.get("pouleId") or "")
+        if pid and pid not in poule_meta:
+            poule_meta[pid] = {
+                "competition": str(m.get("competition") or ""),
+                "poule": str(m.get("poule") or ""),
+                "team": str(m.get("team") or ""),
+            }
+        opp = " ".join(str(m.get("opponent") or "").upper().split())
+        logo = str(m.get("opponentLogo") or "")
+        if opp and logo and opp not in opp_logos:
+            opp_logos[opp] = logo
+
+    changed = False
+    for ev in sc_events:
+        if not isinstance(ev, dict):
+            continue
+        teams_raw = [t for t in (ev.get("teams") or []) if isinstance(t, dict)]
+        home_t = next((t for t in teams_raw if t.get("role") == "home"), None)
+        away_t = next((t for t in teams_raw if t.get("role") == "away"), None)
+        if not home_t or not away_t:
+            continue
+
+        is_home = int(home_t.get("is_team_of_club") or 0) == 1
+        is_away = int(away_t.get("is_team_of_club") or 0) == 1
+        if not is_home and not is_away:
+            if teams_match(str(home_t.get("name_in_competition") or ""), club_name):
+                is_home = True
+            elif teams_match(str(away_t.get("name_in_competition") or ""), club_name):
+                is_away = True
+            else:
+                continue
+
+        our_t = home_t if is_home else away_t
+        opp_t = away_t if is_home else home_t
+        raw_comp = ev.get("competition")
+        comp: dict[str, Any] = raw_comp if isinstance(raw_comp, dict) else {}
+        pid = extract_poule_id_from_fede_url(comp.get("fede_url"))
+        dt_iso_full, sc_hhmm = scorenco_time_to_paris(
+            str(ev.get("date") or ""), ev.get("time")
+        )
+        d_iso = dt_iso_full[:10]
+        if not d_iso or d_iso == "1970-01-01":
+            continue
+
+        meta = poule_meta.get(pid) or {}
+        name_in_club = str(our_t.get("name_in_club") or "").strip()
+        team_label = str(
+            meta.get("team")
+            or (f"{club_name} - {name_in_club}" if name_in_club else club_name)
+        )
+        opp_name = str(
+            opp_t.get("name_in_competition") or opp_t.get("name_in_club") or ""
+        ).strip()
+        _, sc_location = scorenco_place_to_salle(ev.get("place"))
+
+        s1_raw, s2_raw = home_t.get("score"), away_t.get("score")
+        s1_int = (
+            int(s1_raw)
+            if s1_raw is not None and str(s1_raw).lstrip("-").isdigit()
+            else None
+        )
+        s2_int = (
+            int(s2_raw)
+            if s2_raw is not None and str(s2_raw).lstrip("-").isdigit()
+            else None
+        )
+        is_played = (
+            ev.get("status") == "finish" and s1_int is not None and s2_int is not None
+        )
+
+        existing = next(
+            (
+                m
+                for m in matches_list
+                if m.get("dateISO") == d_iso
+                and (not pid or not m.get("pouleId") or m.get("pouleId") == pid)
+                and (
+                    teams_match(str(m.get("opponent") or ""), opp_name)
+                    or (
+                        bool(pid)
+                        and m.get("pouleId") == pid
+                        and teams_match(str(m.get("team") or ""), team_label)
+                    )
+                )
+            ),
+            None,
+        )
+        if existing is not None:
+            if str(existing.get("time") or "") in ("", "00:00") and sc_hhmm:
+                existing["time"] = sc_hhmm
+                changed = True
+            if not existing.get("location") and sc_location:
+                existing["location"] = sc_location
+                changed = True
+            if not existing.get("isPlayed") and is_played:
+                existing["isPlayed"] = True
+                existing["scoreEquipe1"] = s1_int
+                existing["scoreEquipe2"] = s2_int
+                existing["scoreLocal"] = s1_int if existing.get("isHome") else s2_int
+                existing["scoreOpponent"] = s2_int if existing.get("isHome") else s1_int
+                changed = True
+            continue
+
+        rnd_obj = ev.get("round")
+        rnd_rank = str(rnd_obj.get("rank") or "") if isinstance(rnd_obj, dict) else ""
+        fede_url = str(comp.get("fede_url") or "")
+        comp_path = (
+            fede_url.replace("https://competitions.ffbb.com", "")
+            if fede_url.startswith("https://competitions.ffbb.com")
+            else fede_url
+        )
+        card: dict[str, Any] = {
+            "ffbbMatchId": f"sc_{ev.get('id')}",
+            "team": team_label,
+            "opponent": opp_name,
+            "date": format_french_date(d_iso),
+            "dateISO": d_iso,
+            "time": sc_hhmm or "00:00",
+            "location": sc_location,
+            "isHome": is_home,
+            "competition": str(
+                meta.get("competition")
+                or ev.get("level_name")
+                or comp.get("phase")
+                or comp.get("name")
+                or ""
+            ),
+            "poule": str(meta.get("poule") or comp.get("pool") or ""),
+            "pouleId": pid,
+            "round": rnd_rank or None,
+            "isPlayed": is_played,
+            "scoreLocal": (s1_int if is_home else s2_int) if is_played else None,
+            "scoreOpponent": (s2_int if is_home else s1_int) if is_played else None,
+            "scoreEquipe1": s1_int if is_played else None,
+            "scoreEquipe2": s2_int if is_played else None,
+            "competitionUrl": comp_path,
+            "teamLogo": club_logo_url,
+        }
+        opp_norm = " ".join(opp_name.upper().split())
+        opp_logo = opp_logos.get(opp_norm) or str(opp_t.get("logo") or "")
+        if not opp_logo:
+            for known_opp, known_logo in opp_logos.items():
+                if teams_match(known_opp, opp_name):
+                    opp_logo = known_logo
+                    break
+        if opp_logo:
+            card["opponentLogo"] = opp_logo
+        matches_list.append(card)
+        changed = True
+    return changed
+
+
 def _filter_club_matches(
     matches_list: list[dict[str, Any]],
     team: str | None,
@@ -1244,17 +1416,66 @@ async def get_club_matches(
         logo_id = raw_logo.get("id") if isinstance(raw_logo, dict) else raw_logo
         club_logo_url = f"/api/v1/assets/{logo_id}" if logo_id else None
         club_code = str(org_hit.get("code", "") or "")
+        commune_obj = org_hit.get("commune")
+        postal_code = (
+            str(commune_obj.get("codePostal") or "")
+            if isinstance(commune_obj, dict)
+            else ""
+        )
+        sc_ds = f"{date_from.isoformat()}T00:00:00Z" if date_from else None
+        sc_de = f"{date_to.isoformat()}T23:59:59Z" if date_to else None
+
         matches_list: list[dict[str, Any]] = []
+        sc_events: list[dict[str, Any]] = []
         if club_code:
-            try:
+            meili_task = club_rencontres_from_meilisearch(club_code)
+            sc_task = fetch_scorenco_club_events(
+                club_name,
+                postal_code=postal_code,
+                date_start=sc_ds,
+                date_end=sc_de,
+            )
+            gather_res = await asyncio.gather(
+                meili_task, sc_task, return_exceptions=True
+            )
+            meili_res: Any = gather_res[0]
+            sc_res: Any = gather_res[1]
+            if isinstance(meili_res, Exception):
+                logger.warning("Meilisearch rencontres échoué: %s", meili_res)
+            elif isinstance(meili_res, list):
                 matches_list.extend(
                     _meili_hit_to_match_card(hm, club_code, club_logo_url)
-                    for hm in await club_rencontres_from_meilisearch(club_code)
+                    for hm in meili_res
                 )
-            except Exception as exc:
-                logger.warning("Meilisearch rencontres échoué: %s", exc)
-            if matches_list:
-                response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
+            if isinstance(sc_res, list):
+                sc_events = sc_res
+        else:
+            sc_events = await fetch_scorenco_club_events(
+                club_name,
+                postal_code=postal_code,
+                date_start=sc_ds,
+                date_end=sc_de,
+            )
+
+        if not sc_events and matches_list:
+            first_m = next((m for m in matches_list if m.get("pouleId")), None)
+            if first_m:
+                sc_events = await fetch_scorenco_club_events(
+                    club_name,
+                    postal_code=postal_code,
+                    sample_poule_id=str(first_m.get("pouleId") or ""),
+                    sample_team_name=str(first_m.get("team") or ""),
+                    date_start=sc_ds,
+                    date_end=sc_de,
+                )
+
+        sc_enriched = _merge_scorenco_club_events(
+            matches_list, sc_events, club_name, club_logo_url
+        )
+        if sc_enriched and matches_list:
+            response.headers["X-FFBB-Data-Source"] = "meilisearch+scorenco"
+        elif matches_list:
+            response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
         matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
         response.headers["Cache-Control"] = (
             "public, max-age=180, stale-while-revalidate=60"
