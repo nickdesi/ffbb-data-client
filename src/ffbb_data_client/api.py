@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi import Path as PathParam
@@ -1321,6 +1322,32 @@ def _merge_official_poule_rencontres_to_club(
     return changed
 
 
+def _ffbb_competition_path(raw_url: Any) -> str:
+    """Retourne un chemin relatif pour une URL officielle FFBB uniquement."""
+    value = str(raw_url or "").strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return ""
+    path = parsed.path or "/"
+    if (
+        parsed.scheme.lower() != "https"
+        or (hostname or "").lower() != "competitions.ffbb.com"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+        or not path.startswith("/")
+        or path.startswith("//")
+        or "\\" in path
+    ):
+        return ""
+    return f"{path}?{parsed.query}" if parsed.query else path
+
+
 def _merge_scorenco_club_events(
     matches_list: list[dict[str, Any]],
     sc_events: list[dict[str, Any]],
@@ -1506,11 +1533,7 @@ def _merge_scorenco_club_events(
         rnd_obj = ev.get("round")
         rnd_rank = str(rnd_obj.get("rank") or "") if isinstance(rnd_obj, dict) else ""
         fede_url = str(comp.get("fede_url") or "")
-        comp_path = (
-            fede_url.replace("https://competitions.ffbb.com", "")
-            if fede_url.startswith("https://competitions.ffbb.com")
-            else fede_url
-        )
+        comp_path = _ffbb_competition_path(fede_url)
         card: dict[str, Any] = {
             "ffbbMatchId": f"sc_{ev.get('id')}",
             "team": team_label,

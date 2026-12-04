@@ -7,10 +7,35 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from ffbb_data_client.api import app
+from ffbb_data_client.api import _ffbb_competition_path, app
 from ffbb_data_client.clients.ffbb_data_client import FFBBDataClient
 from ffbb_data_client.helpers import meilisearch_fallback as mf
 from ffbb_data_client.helpers import scorenco_fallback as sc
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        (
+            "https://competitions.ffbb.com/ligues/0063/competitions/dmu13?poule=123",
+            "/ligues/0063/competitions/dmu13?poule=123",
+        ),
+        ("https://competitions.ffbb.com", "/"),
+        ("https://competitions.ffbb.com:443/competition", "/competition"),
+        ("https://competitions.ffbb.com.evil.test/x", ""),
+        ("http://competitions.ffbb.com/x", ""),
+        ("https://user@competitions.ffbb.com/x", ""),
+        ("https://competitions.ffbb.com:444/x", ""),
+        ("https://competitions.ffbb.com//evil.test", ""),
+        ("https://competitions.ffbb.com/\\evil.test", ""),
+        ("https://evil.test/?next=https://competitions.ffbb.com/x", ""),
+        (None, ""),
+    ],
+)
+def test_ffbb_competition_path_accepts_only_official_https_urls(
+    raw_url: str | None, expected: str
+) -> None:
+    assert _ffbb_competition_path(raw_url) == expected
 
 
 @pytest.fixture(autouse=True)
@@ -471,6 +496,10 @@ async def test_get_club_matches_enriches_beyond_meilisearch_window(monkeypatch):
     assert m6["dateISO"] == "2026-12-12"
     assert m6["time"] == "15:30"
     assert "PETITE SALLE MAISON DES SPORTS" in m6["location"]
+    assert (
+        m6["competitionUrl"]
+        == "/ligues/0063/competitions/dmu13?phase=1&poule=200000003062694"
+    )
     assert m7["dateISO"] == "2026-12-19"
     assert m7["time"] == "00:00"
     assert m7["opponentLogo"] == "/api/v1/assets/logo-royat"

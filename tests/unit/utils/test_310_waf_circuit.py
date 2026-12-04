@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -361,6 +362,7 @@ async def test_sportsregions_5xx_opens_cooldown_and_serves_cached_and_stale() ->
                 await mf.fetch_sportsregions_poule_rencontres("200000003062744") == []
             )
             assert calls == 1
+            calls_after_open = calls
             assert mf._SPORTSREGIONS_STATE["unavailable_until"] > mf.time.monotonic()
 
             # Autre poule inconnue : court-circuitée (0 appel réseau)
@@ -377,7 +379,7 @@ async def test_sportsregions_5xx_opens_cooldown_and_serves_cached_and_stale() ->
                 await mf.fetch_sportsregions_poule_rencontres("200000003062701")
                 == stale_item
             )
-            assert calls == 1
+            assert calls == calls_after_open
     finally:
         _reset_sportsregions()
 
@@ -486,6 +488,52 @@ def test_poule_archive_persists_history_without_score_regression(
         assert by_j["2"]["resultatEquipe2"] == "65"
     finally:
         pa.close_archive()
+
+
+def test_poule_archive_switches_path_after_close_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from ffbb_data_client.helpers import poule_archive as pa
+
+    failed_connection = MagicMock()
+    failed_connection.close.side_effect = sqlite3.Error("close failed")
+    monkeypatch.setattr(pa, "_CONN", failed_connection)
+    monkeypatch.setattr(pa, "_CONN_PATH", "old.db")
+    monkeypatch.setenv("FFBB_ARCHIVE_DB_PATH", str(tmp_path / "new.db"))
+    caplog.set_level("DEBUG", logger=pa.__name__)
+
+    connection = pa._get_connection()
+
+    try:
+        assert connection is not None
+        assert pa._CONN is connection
+        assert pa._CONN_PATH == str(tmp_path / "new.db")
+        failed_connection.close.assert_called_once_with()
+        assert "ancienne connexion SQLite" in caplog.text
+    finally:
+        pa.close_archive()
+
+
+def test_poule_archive_close_failure_resets_state(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from ffbb_data_client.helpers import poule_archive as pa
+
+    failed_connection = MagicMock()
+    failed_connection.close.side_effect = sqlite3.Error("close failed")
+    monkeypatch.setattr(pa, "_CONN", failed_connection)
+    monkeypatch.setattr(pa, "_CONN_PATH", "old.db")
+    caplog.set_level("DEBUG", logger=pa.__name__)
+
+    pa.close_archive()
+
+    failed_connection.close.assert_called_once_with()
+    assert pa._CONN is None
+    assert pa._CONN_PATH is None
+    assert "connexion SQLite d'archive impossible" in caplog.text
 
 
 @pytest.mark.asyncio

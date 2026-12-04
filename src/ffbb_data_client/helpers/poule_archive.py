@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _DEFAULT_ARCHIVE_PATH = "/app/data/archive/poule_archive.db"
 _LOCK = threading.Lock()
@@ -44,7 +47,10 @@ def _get_connection() -> sqlite3.Connection | None:
         try:
             _CONN.close()
         except Exception:
-            pass
+            logger.debug(
+                "Fermeture de l'ancienne connexion SQLite d'archive impossible.",
+                exc_info=True,
+            )
         _CONN = None
         _CONN_PATH = None
 
@@ -72,6 +78,9 @@ def _get_connection() -> sqlite3.Connection | None:
         )
         conn.commit()
     except Exception:
+        logger.debug(
+            "Initialisation de l'archive SQLite des poules impossible.", exc_info=True
+        )
         return None
 
     _CONN = conn
@@ -87,7 +96,10 @@ def close_archive() -> None:
             try:
                 _CONN.close()
             except Exception:
-                pass
+                logger.debug(
+                    "Fermeture de la connexion SQLite d'archive impossible.",
+                    exc_info=True,
+                )
             _CONN = None
             _CONN_PATH = None
 
