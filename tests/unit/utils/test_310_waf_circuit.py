@@ -623,3 +623,30 @@ async def test_http_get_async_rotates_user_agent_on_bunnycdn_403() -> None:
     assert session.get.await_count == 2
     called_headers = session.get.await_args_list[1].kwargs["headers"]
     assert "FFBB/" in called_headers["user-agent"]
+
+
+def test_sportsregions_cache_is_bounded_lru() -> None:
+    import ffbb_data_client.helpers.meilisearch_fallback as mf
+
+    _reset_sportsregions()
+    try:
+        for i in range(mf._SPORTSREGIONS_CACHE_MAX + 5):
+            mf._set_sportsregions_cache(str(i), (1.0, [], 900.0))
+        assert len(mf._SPORTSREGIONS_CACHE) == mf._SPORTSREGIONS_CACHE_MAX
+        assert "0" not in mf._SPORTSREGIONS_CACHE
+        assert str(mf._SPORTSREGIONS_CACHE_MAX + 4) in mf._SPORTSREGIONS_CACHE
+    finally:
+        _reset_sportsregions()
+
+
+def test_watchdog_thresholds_scale_for_multiworker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ffbb_data_client import api
+
+    monkeypatch.delenv("FFBB_WATCHDOG_MAX_RSS_MB", raising=False)
+    monkeypatch.setattr(api.os, "getppid", lambda: 1)
+    assert api._resolve_watchdog_thresholds_mb() == (360.0, 500.0)
+
+    monkeypatch.setattr(api.os, "getppid", lambda: 42)
+    assert api._resolve_watchdog_thresholds_mb() == (216.0, 300.0)

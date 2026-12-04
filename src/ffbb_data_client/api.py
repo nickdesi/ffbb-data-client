@@ -81,16 +81,29 @@ def _get_process_rss_mb() -> float:
             return 0.0
 
 
+def _resolve_watchdog_thresholds_mb() -> tuple[float, float]:
+    """Retourne les seuils (gc_mb, max_rss_mb) selon le mode mono/multi-worker."""
+    is_worker_child = os.getppid() > 1
+    default_max = 300.0 if is_worker_child else 500.0
+    try:
+        max_rss = float(os.getenv("FFBB_WATCHDOG_MAX_RSS_MB", str(default_max)))
+    except ValueError:
+        max_rss = default_max
+    gc_rss = max(120.0, round(max_rss * 0.72, 1))
+    return gc_rss, max_rss
+
+
 async def _memory_watchdog_task() -> None:
     """Watchdog périodique pour prévenir toute fuite mémoire et recycler le worker si nécessaire."""
     import gc
     import signal
 
+    gc_mb, max_rss_mb = _resolve_watchdog_thresholds_mb()
     while True:
         await asyncio.sleep(60)
         try:
             rss_mb = _get_process_rss_mb()
-            if rss_mb > 350.0:
+            if rss_mb > gc_mb:
                 gc.collect()
                 new_rss_mb = _get_process_rss_mb()
                 logger.info(
@@ -98,10 +111,11 @@ async def _memory_watchdog_task() -> None:
                     rss_mb,
                     new_rss_mb,
                 )
-                if new_rss_mb > 500.0:
+                if new_rss_mb > max_rss_mb:
                     logger.critical(
-                        "Watchdog mémoire : seuil critique dépassé (%.1f Mo > 500 Mo). Déclenchement arrêt gracieux pour recyclage Swarm.",
+                        "Watchdog mémoire : seuil critique dépassé (%.1f Mo > %.1f Mo). Déclenchement arrêt gracieux pour recyclage.",
                         new_rss_mb,
+                        max_rss_mb,
                     )
                     os.kill(os.getpid(), signal.SIGTERM)
                     break
@@ -232,7 +246,7 @@ l'ensemble des données publiques de la **Fédération Française de BasketBall*
 - ⭐ **Code Source GitHub** : [`https://github.com/nickdesi/ffbb-data-client`](https://github.com/nickdesi/ffbb-data-client)
 - 📖 **Documentation Sphinx complète** : [`https://nickdesi.github.io/ffbb-data-client/`](https://nickdesi.github.io/ffbb-data-client/)
 """,
-    version="2.4.51",
+    version="2.4.52",
     contact={
         "name": "FFBB Data Client — Support & Open Data",
         "url": "https://github.com/nickdesi/ffbb-data-client/issues",

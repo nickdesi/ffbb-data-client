@@ -8,6 +8,7 @@ import html as html_lib
 import os
 import re
 import time
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -44,7 +45,23 @@ _POULE_COMP_INDEX_BUILT_AT = 0.0
 _POULE_COMP_INDEX_TTL_S = 21600.0
 _POULE_COMP_INDEX_LOCK: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 # pid -> (cached_at_monotonic, rencontres, ttl_seconds)
-_SPORTSREGIONS_CACHE: dict[str, tuple[float, list[dict[str, Any]], float]] = {}
+_SPORTSREGIONS_CACHE: OrderedDict[str, tuple[float, list[dict[str, Any]], float]] = (
+    OrderedDict()
+)
+_SPORTSREGIONS_CACHE_MAX = 512
+
+
+def _set_sportsregions_cache(
+    pid: str, entry: tuple[float, list[dict[str, Any]], float]
+) -> None:
+    """Insère une entrée SportsRegions en bornant le cache par éviction LRU."""
+    if pid in _SPORTSREGIONS_CACHE:
+        _SPORTSREGIONS_CACHE.move_to_end(pid)
+    _SPORTSREGIONS_CACHE[pid] = entry
+    while len(_SPORTSREGIONS_CACHE) > _SPORTSREGIONS_CACHE_MAX:
+        _SPORTSREGIONS_CACHE.popitem(last=False)
+
+
 _SPORTSREGIONS_TTL_S = 900.0
 _SPORTSREGIONS_STALE_RETRY_S = 300.0
 _SPORTSREGIONS_COOLDOWN_S = 300.0
@@ -206,7 +223,7 @@ async def _fetch_sportsregions_uncached(
         if resp.status_code == 200:
             _SPORTSREGIONS_STATE["unavailable_until"] = 0.0
             parsed = _parse_sportsregions_html(pid, resp.text)
-            _SPORTSREGIONS_CACHE[pid] = (checked_at, parsed, _SPORTSREGIONS_TTL_S)
+            _set_sportsregions_cache(pid, (checked_at, parsed, _SPORTSREGIONS_TTL_S))
             return parsed
 
         if resp.status_code == 404:
@@ -215,7 +232,7 @@ async def _fetch_sportsregions_uncached(
             retry_ttl = (
                 _SPORTSREGIONS_STALE_RETRY_S if stale_fallback else _SPORTSREGIONS_TTL_S
             )
-            _SPORTSREGIONS_CACHE[pid] = (checked_at, stale_fallback, retry_ttl)
+            _set_sportsregions_cache(pid, (checked_at, stale_fallback, retry_ttl))
             if is_half_open:
                 _SPORTSREGIONS_STATE["unavailable_until"] = (
                     checked_at + _SPORTSREGIONS_COOLDOWN_S
