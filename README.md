@@ -1,126 +1,99 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/nickdesi/ffbb-data-client/master/website/assets/logo.webp" alt="FFBB Data Client Logo" width="160" style="margin-bottom: 12px; border-radius: 20px; box-shadow: 0 8px 24px rgba(255, 107, 0, 0.25);" />
+<img src="website/assets/logo.webp" alt="FFBB Data Client" width="140" />
 
-# 🏀 API FFBB (Python SDK) — ffbb-data-client
-### Client Officiel & Asynchrone pour l'API de la Fédération Française de BasketBall (2026)
+# FFBB Data Client
 
-**Le SDK Python moderne, ultra-rapide, asynchrone et typé pour exploiter l'API de la Fédération Française de BasketBall (FFBB) : clubs, compétitions nationales & régionales, scores en direct (lives), classements, calendriers, gymnases/salles et détection de niveau.**
+**SDK Python typé, avec interfaces synchrone et asynchrone, pour les données publiques de la Fédération Française de BasketBall**
 
-*Alternative officielle, haute performance et maintenue aux anciens packages obsolètes `ffbb-api-client` et `ffbb-api-client-v2`.*
+[![PyPI](https://img.shields.io/pypi/v/ffbb-data-client?style=for-the-badge&color=ff6b00&logo=python&logoColor=white)](https://pypi.org/project/ffbb-data-client/)
+[![Python](https://img.shields.io/pypi/pyversions/ffbb-data-client?style=for-the-badge&logo=python&logoColor=white&color=238636)](https://pypi.org/project/ffbb-data-client/)
+[![CI](https://github.com/nickdesi/ffbb-data-client/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nickdesi/ffbb-data-client/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE.txt)
 
-<p align="center">
-  <a href="https://pypi.org/project/ffbb-data-client/"><img src="https://img.shields.io/pypi/v/ffbb-data-client?color=ff6b00&label=PyPI%20Release&logo=python&logoColor=white&style=for-the-badge" alt="PyPI version" /></a>
-  <a href="https://pypi.org/project/ffbb-data-client/"><img src="https://img.shields.io/pypi/pyversions/ffbb-data-client?logo=python&logoColor=white&style=for-the-badge&color=238636" alt="Python versions" /></a>
-  <a href="https://github.com/nickdesi/ffbb-data-client/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nickdesi/ffbb-data-client/ci.yml?branch=master&label=CI%20Build&logo=github&style=for-the-badge" alt="CI Status" /></a>
-  <a href="https://coveralls.io/github/nickdesi/ffbb-data-client?branch=master"><img src="https://img.shields.io/coveralls/github/nickdesi/ffbb-data-client/master?style=for-the-badge&logo=coveralls" alt="Coverage" /></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/nickdesi/ffbb-data-client/blob/master/LICENSE.txt"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg?style=flat-square" alt="License" /></a>
-  <a href="https://github.com/psf/black"><img src="https://img.shields.io/badge/Code%20Style-Black-000000.svg?style=flat-square" alt="Code Style: Black" /></a>
-  <a href="https://github.com/astral-sh/uv"><img src="https://img.shields.io/badge/Fast%20Packaging-uv-de5fe9.svg?style=flat-square" alt="Packaged with uv" /></a>
-  <a href="https://github.com/nickdesi/ffbb-data-client/stargazers"><img src="https://img.shields.io/github/stars/nickdesi/ffbb-data-client?style=flat-square&color=gold" alt="GitHub Stars" /></a>
-  <a href="https://ffbb-api.desimone.fr/"><img src="https://img.shields.io/badge/Web-ffbb--api.desimone.fr-blue?style=flat-square&logo=googlechrome&logoColor=white" alt="API Website" /></a>
-</p>
-
----
-
-[⚡ Démarrage Rapide](#-démarrage-rapide-30-secondes) •
-[📍 Recherche Géo & Clubs](#-recherche-géographique--clubs-de-france) •
-[🔥 Cas d'Usage](#-recettes--cas-dusage-concrets) •
-[🧵 Streaming Async](#-haute-performance--streaming-asynchrone) •
-[🌐 API REST](#-serveur-rest-fastapi-embarqué) •
-[📖 Documentation](https://ffbb-api.desimone.fr/docs)
+[Documentation](https://ffbb-api.desimone.fr/docs) · [API publique](https://ffbb-api.desimone.fr/) · [Exemples](examples/) · [Changelog](CHANGELOG.md)
 
 </div>
 
-<!-- DISCOVERY_METRICS:START -->
-> 🔄 **Cartographie API synchronisée** : `162` collections Directus OpenAPI cartographiées, `17` index Meilisearch surveillés.
-<!-- DISCOVERY_METRICS:END -->
-
-> [!NOTE]
-> **Architecture 100 % Meilisearch-First (`v2.4.53+`)** : Toutes les routes principales interrogent directement `https://meilisearch-prod.ffbb.app` (< 40 ms, sans WAF BunnyCDN). Directus (`api.ffbb.com` / `bo.ffbb.com`, souvent bloqué en 403 par BunnyCDN WAF) est désactivé par défaut (`FFBB_ENABLE_DIRECTUS=1` en opt-in pour les IP non bloquées, avec fallback Meilisearch automatique en cas de 403).
-
 ---
 
-## 🏆 Pourquoi choisir `ffbb-data-client` ?
+## Présentation
 
-| Fonctionnalité | Ancien client (`ffbb-api-client`) | **`ffbb-data-client` (v2.4.53+)** |
-| :--- | :---: | :---: |
-| **Immunité WAF BunnyCDN** | ❌ Bloqué en 403 Forbidden (BunnyCDN) | ✅ **100 % Meilisearch-First (zéro appel Directus par défaut)** |
-| **Architecture Asynchrone Native** | ❌ 100% bloquant / synchrone | ✅ **Async native (`async/await` + `aiter`)** |
-| **Modèles de Données & Typage** | ❌ Dictionnaires bruts sans type | ✅ **Dataclasses & Pydantic v2 validés** |
-| **Recherche Meilisearch Instantanée** | ❌ Partielle ou absente | ✅ **Multi-index (Clubs, Salles, Poules, 3x3)** |
-| **Recherche Géographique par GPS** | ❌ Non disponible | ✅ **Rayon kilométrique autour de coordonnées** |
-| **Streaming de Masse (Pagination auto)** | ❌ Manuelle, risque d'OOM | ✅ **Générateurs streaming `aiter_all_*`** |
-| **Résolution d'Adresses de Salles** | ❌ Nom brut souvent vide | ✅ **Résolution physique complète (Gymnase, Rue, CP, Ville)** |
-| **API REST FastAPI Embarquée** | ❌ Incompatible | ✅ **Swagger / OpenAPI + Prometheus `/metrics`** |
-| **Couverture de Tests & Fiabilité** | ⚠️ < 30% | ✅ **780+ tests unitaires & 100% Zero-Red CI** |
+`ffbb-data-client` fournit une interface Python unique pour rechercher et consulter les données FFBB :
 
----
+- clubs et organismes ;
+- compétitions, engagements et poules ;
+- rencontres, calendriers, résultats et classements ;
+- salles, terrains et tournois 3x3 ;
+- matchs en direct ;
+- recherches géographiques et recherche globale Meilisearch ;
+- API REST FastAPI optionnelle ;
+- interfaces synchrones et asynchrones ;
+- objets Python typés pour les réponses publiques ;
+- résolution automatique des jetons publics ;
+- cache HTTP avec Hishel.
 
-## 📦 Installation
+Depuis la version `2.4.53`, les recherches principales utilisent Meilisearch en priorité. Les accès Directus sont désactivés par défaut afin d’éviter les réponses BunnyCDN WAF `403`.
 
-Installez la dernière version stable via `pip` ou `uv` :
+## Installation
+
+Python 3.10 ou supérieur est requis.
 
 ```bash
-# Via pip standard
 pip install ffbb-data-client
-
-# Via uv (recommandé pour la rapidité)
-uv add ffbb-data-client
 ```
 
-### Options supplémentaires
+Avec l’API REST FastAPI embarquée :
 
 ```bash
-# Avec le serveur d'API REST FastAPI intégré
 pip install "ffbb-data-client[server]"
-
-# Pour le développement local et la suite de tests complète
-pip install "ffbb-data-client[testing]"
 ```
 
-*Prérequis : Python `>=3.10`.*
+Pour le développement :
 
----
+```bash
+pip install -e ".[testing]"
+```
 
-## ⚡ Démarrage Rapide (30 secondes)
-
-Aucun compte développeur ni clé d'API compliquée : `FFBBDataClient.create()` résout et rafraîchit automatiquement les tokens publics nécessaires :
+## Démarrage rapide
 
 ```python
 from ffbb_data_client import FFBBDataClient
 
-# Initialisation en une seule ligne (zéro configuration requise)
 client = FFBBDataClient.create()
 
-# 1. Rechercher un club de basket en France
-clubs = client.search_organismes("Clermont", limit=3)
-for club in clubs.hits:
-    print(f"🏀 {club.nom} ({club.codePostal} {club.commune}) - ID: {club.id}")
+clubs = client.search_organismes("Lyon", limit=5)
 
-# 2. Consulter les scores et matchs en direct (Lives FFBB)
-lives = client.get_lives()
-print(f"Matchs suivis en direct : {len(lives)}")
-
-# 3. Explorer les rencontres d'une compétition (ex: Nationale 1 Masculine)
-rencontres = client.search_rencontres("NM1", limit=5)
-for m in rencontres.hits:
-    print(f"📅 {m.date_rencontre} : {m.equipe1} vs {m.equipe2}")
+if clubs:
+    for club in clubs.hits or []:
+        commune = club.commune
+        print(
+            club.nom,
+            club.id,
+            commune.code_postal if commune else None,
+            commune.libelle if commune else None,
+        )
 ```
 
----
+La création du client résout automatiquement les jetons nécessaires via `TokenManager`. Aucun jeton n’est à fournir pour l’usage standard.
 
-## 📍 Recherche Géographique & Clubs de France
-
-Idéal pour concevoir des applications mobiles, des cartes interactives ou des annuaires de basketball :
-
-### 🌍 Trouver tous les clubs autour d'un point GPS
+## Recherche de clubs
 
 ```python
-# Exemple : Clubs dans un rayon de 20 km autour de Lyon / Clermont-Ferrand
+result = client.search_organismes(
+    "Clermont",
+    filter=['codePostal = "63000"'],
+    sort=["nom:asc"],
+    limit=10,
+)
+
+for club in result.hits or []:
+    print(club.nom, club.id)
+```
+
+### Recherche par géolocalisation
+
+```python
 clubs = client.search_organismes_by_geo(
     lat=45.7772,
     lng=3.0870,
@@ -128,201 +101,291 @@ clubs = client.search_organismes_by_geo(
     limit=15,
 )
 
-for club in clubs.hits:
-    print(f"📍 {club.nom} à {club.commune} [{club.geo}]")
+for club in clubs.hits or []:
+    print(club.nom, club.commune)
 ```
 
-### 🔍 Recherche ciblée par Code Postal, Ville ou Catégorie
+### Recherche par ville
 
 ```python
-# Filtrer par département ou code postal
-organismes = client.search_organismes(
-    "Basket",
-    filter=['codePostal = "63000"'],
-    sort=["nom:asc"],
-    limit=10,
+clubs = client.search_organismes_by_city(
+    "Lyon",
+    limit=200,
 )
 ```
 
----
-
-## 🔥 Recettes & Cas d'Usage Concrets
-
-<details>
-<summary><b>1. Suivre les classements et résultats d'une poule</b></summary>
+## Compétitions, poules et classements
 
 ```python
-from ffbb_data_client import FFBBDataClient
+competitions = client.search_competitions("NM1", limit=5)
 
-client = FFBBDataClient.create()
+if competitions and competitions.hits:
+    competition_id = int(competitions.hits[0].id)
+    competition = client.get_competition(competition_id)
+    print(competition.nom)
 
-# Récupération complète d'une poule de championnat
-poule = client.get_poule(11111)
+poule_id = 123456
+poule = client.get_poule(poule_id)
+classement = client.get_classement(poule_id)
 
-print(f"Championnat : {poule.nom}")
-for rk in poule.classement or []:
-    print(f"#{rk.position} {rk.organisme_nom} - {rk.points} pts ({rk.victoires}V - {rk.defaites}D)")
+if poule:
+    print(poule.nom)
+
+for equipe in classement or []:
+    print(
+        equipe.position,
+        equipe.organisme_nom_simple or equipe.organisme_nom,
+        equipe.points,
+    )
 ```
-</details>
 
-<details>
-<summary><b>2. Résoudre l'adresse complète et exacte d'un gymnase</b></summary>
+Les identifiants de poule sont disponibles dans les résultats de recherche et les objets de compétition ou d’engagement.
+
+## Rencontres et matchs
 
 ```python
-# Fini les adresses partielles : résolution déterministe certifiée FFBB
-salles = client.search_salles("Maison des Sports", limit=3)
-for salle in salles.hits:
-    print(f"🏟️ {salle.nom} : {salle.adresse}, {salle.codePostal} {salle.ville}")
-```
-</details>
+rencontres = client.search_rencontres("ASVEL", limit=10)
 
-<details>
-<summary><b>3. Détection automatique du niveau et de la catégorie (U13, R1, D2...)</b></summary>
+for rencontre in rencontres.hits or []:
+    print(
+        rencontre.id,
+        rencontre.date_rencontre,
+        rencontre.nom_equipe1,
+        rencontre.nom_equipe2,
+    )
+```
+
+Pour récupérer les détails d’une rencontre, de son engagement ou de ses équipes :
 
 ```python
-from ffbb_data_client import NiveauExtractor, NiveauType
-
-# Détection intelligente du niveau hiérarchique
-niveau = NiveauExtractor.extract_niveau("RÉGIONALE MASCULINE SENIORS - DIVISION 2")
-print(niveau.type)       # NiveauType.REGIONAL
-print(niveau.division)   # 2
+rencontre = client.get_rencontre("IDENTIFIANT_RENCONTRE")
+engagement = client.get_engagement("IDENTIFIANT_ENGAGEMENT")
+equipes = client.get_equipes(123456)
+lives = client.get_lives()
 ```
-</details>
 
-<details>
-<summary><b>4. Extraire les contacts d'un club (Président, Correspondant, Email)</b></summary>
+## Salles, terrains et tournois
 
 ```python
-# Contacts administratifs officiels
-contacts = client.get_club_contacts(organisme_id=9326)
-if contacts:
-    print(f"Club : {contacts.club_contact.nom}")
-    print(f"Email : {contacts.club_contact.email}")
-    for membre in contacts.membres:
-        print(f" - {membre.role} : {membre.prenom} {membre.nom} ({membre.email})")
+salles = client.search_salles("Maison des Sports", limit=10)
+terrains = client.search_terrains("Gymnase", limit=10)
+tournois = client.search_tournois("Paris", limit=10)
+
+for salle in salles.hits or []:
+    commune = salle.commune
+    print(
+        salle.libelle,
+        salle.adresse,
+        commune.code_postal if commune else None,
+        commune.libelle if commune else None,
+    )
 ```
-</details>
 
----
+## Recherche globale
 
-## 🧵 Haute Performance & Streaming Asynchrone
+`multi_search()` interroge simultanément les index Meilisearch disponibles :
 
-Pour traiter de gros volumes de données sans saturer la mémoire vive ni bloquer la boucle d'événements :
+```python
+results = client.multi_search("Lyon")
+
+for result in results or []:
+    print(type(result).__name__, len(result.hits))
+```
+
+## Utilisation asynchrone
+
+Toutes les recherches exposent une variante `_async()`. Les méthodes REST exposent également une variante `_async()` lorsque nécessaire.
 
 ```python
 import asyncio
+
 from ffbb_data_client import FFBBDataClient
+
 
 async def main():
     client = FFBBDataClient.create()
 
-    # Streaming asynchrone mémoire-constant (aiter)
-    count = 0
-    async for rencontre in client.aiter_all_rencontres(page_size=100, max_items=500):
-        count += 1
-        if count % 100 == 0:
-            print(f"Traitement du match #{count} : {rencontre.id}")
+    clubs = await client.search_organismes_async("Lyon", limit=5)
+    lives = await client.get_lives_async()
 
-    # Recherche asynchrone non-bloquante
-    results = await client.search_organismes_async("ASVEL")
-    print(f"Résultats trouvés : {results.estimated_total_hits}")
+    if clubs:
+        for club in clubs.hits or []:
+            print(club.nom)
+
+    print(f"{len(lives or [])} match(s) en direct")
+
+    await client.aclose()
+
 
 asyncio.run(main())
 ```
 
----
+### Streaming paginé
 
-## 🌐 Serveur REST FastAPI Embarqué
+Plusieurs collections peuvent être parcourues sans charger toute la réponse en mémoire :
 
-Besoin d'une API web pour votre application React, Vue, Next.js ou mobile ? `ffbb-data-client` intègre une API FastAPI prête à l'emploi :
-
-```bash
-# Démarrer le serveur API local
-uvicorn ffbb_data_client.api:app --host 0.0.0.0 --port 8000 --reload
+```python
+async for rencontre in client.aiter_all_rencontres(
+    page_size=100,
+    max_items=500,
+):
+    print(rencontre.id)
 ```
 
-Accédez ensuite à la documentation Swagger interactive sur `http://localhost:8000/docs` !
+Générateurs disponibles :
 
-*Endpoints phares :*
-- `GET /health` : Statut de santé et horodatage UTC.
-- `GET /api/v1/club/{id}/teams` : Équipes engagées d'un club avec IDs de poules et compétitions.
-- `GET /api/v1/club/{id}/matches` : Calendrier du club avec adresses, scores, `teamLogo` et `opponentLogo`.
-- `GET /api/v1/poule/{id}` & `/classement` : Rencontres (enrichies via SportsRegions) et classement officiel.
-- `GET /api/v1/assets/{asset_id}` : Proxy résilient de logos FFBB (tente Directus en direct pour les IP non bannies, puis bascule sur les 348+ logos AURA embarqués dans `data/logos/`).
-- `GET /api/v1/lives` : Matchs en direct agrégés.
+- `aiter_all_rencontres()`
+- `aiter_all_salles()`
+- `aiter_all_terrains()`
+- `aiter_all_tournois()`
+- `aiter_all_engagements()`
+- `aiter_all_formations()`
+- `aiter_all_entraineurs()`
+- `aiter_all_communes()`
+- `aiter_all_officiels()`
+- `aiter_all_pratiques()`
 
----
+## API REST optionnelle
 
-## 📚 Référence des Méthodes (Sync & Async)
+Après installation de l’extra `server`, le package peut démarrer une API FastAPI :
 
-> 💡 **Pattern standard** : Toutes les méthodes existent en version synchrone (`nom()`) et asynchrone (`nom_async()`).
+```bash
+uvicorn ffbb_data_client.api:app --host 0.0.0.0 --port 8000
+```
 
-| Domaine | Méthodes (Sync & Async) | Description |
-| :--- | :--- | :--- |
-| **🌐 Multi-Search** | `multi_search()`<br>`multi_search_async()` | Recherche globale simultanée sur tous les index Meilisearch |
-| **🏀 Clubs & Organismes** | `search_organismes()`<br>`search_organismes_async()` | Recherche par nom, commune, département ou code postal |
-| **📍 Géo-Localisation** | `search_organismes_by_geo()`<br>`search_organismes_by_geo_async()` | Recherche de clubs par rayon GPS (lat/lng, km) |
-| **👤 Contacts Club** | `get_club_contacts()`<br>`get_club_contacts_async()` | Fiche contacts officielle (président, correspondants, emails) |
-| **📅 Rencontres & Matchs** | `search_rencontres()`<br>`search_rencontres_async()` | Calendriers, résultats de matchs et scores |
-| **⚡ Streaming Continu** | `aiter_all_rencontres()` | Générateur asynchrone paginé en streaming (`aiter`) |
-| **🏟️ Salles & Gymnases** | `search_salles()`<br>`search_salles_async()` | Adresses physiques complètes, gymnases et coordonnées |
-| **🏆 Compétitions** | `search_competitions()`<br>`search_competitions_async()` | Championnats nationaux (NM1, LF2...), régionaux, départ. |
-| **📊 Poules & Classement** | `get_poule()`<br>`get_poule_async()` | Classement officiel complet (V/D, pts) et matchs de poule |
-| **⚡ Scores en Direct** | `get_lives()`<br>`get_lives_async()` | Flux officiel des scores en temps réel (Lives FFBB) |
-| **🎯 Tournois 3x3** | `search_tournois()`<br>`search_tournois_async()` | Tournois officiels homologués 3x3 FFBB |
+Documentation interactive :
 
----
+- Swagger UI : `http://localhost:8000/docs`
+- OpenAPI JSON : `http://localhost:8000/openapi.json`
+- Healthcheck : `http://localhost:8000/health`
+- Readiness : `http://localhost:8000/health/ready`
+- Métriques Prometheus : `http://localhost:8000/metrics`
 
-## 🛠️ Robustesse, CI/CD & Découverte Quotidienne
+Principales routes :
 
-* **Origine Directus & API Mobile** : Origine officielle `https://api.ffbb.com/` issue du reverse engineering de l'app mobile (pullzone 5204911). Les jetons Directus et Meilisearch sont découverts à chaud via `/items/configuration`. En cas d'indisponibilité temporaire de l'upstream, un disjoncteur bascule sur Meilisearch avec signalement défensif (`degraded`).
-* **Auto-Résolution des Tokens** : Découverte et rotation dynamiques des jetons Bearer Directus et Meilisearch sans configuration requise.
-* **Découverte Quotidienne du Schéma** : Un cron GitHub Actions analyse chaque matin à 5h17 UTC l'OpenAPI spec officielle de la FFBB et détecte automatiquement tout nouveau champ ou collection Directus.
-* **Synchronisation Hebdomadaire des Logos AURA** : Un workflow GitHub Actions (`sync-aura-logos.yml`) exécute chaque lundi `scripts/sync_logos.py --region ARA` et ouvre une PR automatique si un club change de logo.
-* **Cache Intelligent Sécurisé** : Gestionnaire de cache HTTP `hishel` avec SQLite distinct pour les flux synchrones et asynchrones.
-* **CodeQL & Zéro Dette** : Conformité aux normes de sécurité, zéro alerte d'injection de log, 100% typé.
+```text
+GET /api/v1/search
+GET /api/v1/club/{id}
+GET /api/v1/club/{id}/teams
+GET /api/v1/club/{id}/matches
+GET /api/v1/poule/{id}
+GET /api/v1/poule/{id}/classement
+GET /api/v1/lives
+GET /api/v1/assets/{asset_id}
+GET /api/v1/salle/{id}
+GET /api/v1/competition/{id}
+```
 
----
+## Configuration
 
-## ⚙️ Configuration & Variables d'Environnement
+Le SDK fonctionne sans fichier de configuration. Les variables suivantes permettent de surcharger certains comportements :
 
-Le SDK fonctionne instantanément sans configuration. Des variables d'environnement permettent de surcharger les comportements réseaux si nécessaire :
+| Variable | Valeur par défaut | Usage |
+| --- | --- | --- |
+| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus avec `1` |
+| `MEILISEARCH_BEARER_TOKEN` | résolution automatique | Jeton Meilisearch explicite |
+| `API_FFBB_APP_BEARER_TOKEN` | résolution automatique | Jeton Directus explicite |
+| `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL Directus personnalisée |
+| `FFBB_USER_AGENT` | `FFBB/2.4.1 (...)` | User-Agent HTTP |
+| `HTTP_PROXY` | aucun | Proxy HTTP sortant |
+| `HTTPS_PROXY` | aucun | Proxy HTTPS sortant |
 
-| Variable | Description | Valeur par défaut |
-| :--- | :--- | :--- |
-| `API_FFBB_BASE_URL` | URL de base du backend Directus | `https://api.ffbb.com/` |
-| `FFBB_ENABLE_DIRECTUS` | Active les appels Directus (`1`) pour les IP non bloquées (fallback Meilisearch en cas de 403) | `0` (Meilisearch-First) |
-| `FFBB_USER_AGENT` | En-tête User-Agent transmis aux requêtes | FFBB Android Mobile (1.6.7.42) |
-| `API_FFBB_APP_BEARER_TOKEN` | Jeton Directus explicite (override l'auto-résolution) | Auto-résolu dynamiquement |
-| `MEILISEARCH_BEARER_TOKEN` | Jeton Meilisearch explicite (override l'auto-résolution) | Auto-résolu dynamiquement |
-| `HTTP_PROXY` / `HTTPS_PROXY` | Proxy HTTP/HTTPS sortant (ex: swarm / environnement conteneurisé) | Aucun |
+Vous pouvez aussi fournir les jetons directement :
 
----
+```python
+client = FFBBDataClient.create(
+    meilisearch_bearer_token="...",
+    api_bearer_token="...",
+)
+```
 
-## 🤝 Contribuer
+## Gestion des erreurs
 
-Les contributions, signalements de bugs et suggestions sont les bienvenus !
+Le package expose une hiérarchie d’exceptions dédiée :
 
-1. **Forkez** le projet.
-2. Créez une branche (`git checkout -b feat/ma-nouvelle-fonctionnalite`).
-3. Installez l'environnement de développement : `pip install -e ".[testing]"`.
-4. Vérifiez que tous les tests passent : `pytest tests/` et `pre-commit run --all-files`.
-5. Ouvrez une **Pull Request** claire et documentée.
+```python
+from ffbb_data_client import (
+    FFBBError,
+    FFBBHTTPError,
+    FFBBNotFoundError,
+    FFBBRateLimitError,
+)
 
----
+try:
+    club = client.get_organisme(999999999)
+except FFBBNotFoundError:
+    print("Club introuvable")
+except FFBBRateLimitError:
+    print("Limite de requêtes atteinte")
+except FFBBHTTPError as exc:
+    print(exc)
+except FFBBError as exc:
+    print("Erreur FFBB :", exc)
+```
 
-## 📄 Licence
+Certaines méthodes de lecture peuvent retourner `None` lorsque la ressource est absente ou temporairement indisponible.
 
-Distribué sous la licence **Apache-2.0**. Voir [`LICENSE.txt`](LICENSE.txt) pour plus de détails.
+## Architecture
 
----
+```text
+src/ffbb_data_client/
+├── clients/       clients REST, Meilisearch et façades sync/async
+├── models/        modèles typés, principalement des dataclasses
+├── helpers/       requêtes, filtres, fallback Meilisearch
+├── utils/         cache, jetons, concurrence et validation
+├── data/          découvertes OpenAPI, index et dictionnaires
+└── api.py         application FastAPI
+```
+
+Principes actuels :
+
+- Meilisearch-first pour les recherches ;
+- objets typés pour les résultats publics, avec dataclasses et Pydantic ;
+- interfaces synchrones et asynchrones en miroir ;
+- fallback défensif lorsque l’aval upstream est indisponible ;
+- cache HTTP distinct pour les sessions sync et async ;
+- workflows de découverte du schéma et de smoke test production ;
+- marqueur `py.typed` pour l’ergonomie avec mypy.
+
+## Compatibilité
+
+- Python : 3.10 à 3.14 ;
+- systèmes : Linux, macOS et Windows ;
+- transports : `httpx` synchrone et asynchrone ;
+- validation : Pydantic v2 sur les modèles qui l’utilisent ;
+- packaging : PyPI, uv et pip ;
+- licence : Apache-2.0.
+
+## Développement
+
+```bash
+git clone https://github.com/nickdesi/ffbb-data-client.git
+cd ffbb-data-client
+
+python -m venv .venv
+source .venv/bin/activate
+
+pip install -e ".[testing]"
+pytest
+pre-commit run --all-files
+```
+
+Voir aussi :
+
+- [Guide de contribution](CONTRIBUTING.rst)
+- [Guide de test local](LOCAL_CI_GUIDE.md)
+- [Architecture](docs/architecture.rst)
+- [Dictionnaire des données](docs/data_dictionary.rst)
+- [Notes de release](RELEASE_NOTES.md)
+
+## Licence
+
+Distribué sous licence [Apache-2.0](LICENSE.txt).
 
 <div align="center">
 
-**Développé avec passion pour la communauté du basketball français. 🇫🇷🏀**
+**Conçu pour le basketball français.**
 
-Si cette bibliothèque vous est utile, n'hésitez pas à **ajouter une étoile ⭐** sur GitHub pour encourager le projet !
-
-[![GitHub stars](https://img.shields.io/github/stars/nickdesi/ffbb-data-client?style=social)](https://github.com/nickdesi/ffbb-data-client/stargazers)
+Si cette bibliothèque vous est utile, pensez à lui attribuer une étoile sur GitHub.
 
 </div>
