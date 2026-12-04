@@ -123,14 +123,21 @@ Le SDK expose les méthodes directes de récupération de données suivantes via
 Le SDK expose également des méthodes de recherche optimisées avec facettes, géolocalisation et filtres via Meilisearch :
 {NL.join(search_rows)}
 
+## Architecture de Production (`https://ffbb-api.desimone.fr`)
+- **Meilisearch-First (`FFBB_ENABLE_DIRECTUS=0`)** : `api.ffbb.app` / `bo.ffbb.com` (Directus) étant bloqués par BunnyCDN WAF,
+  le serveur FastAPI (`src/ffbb_data_client/api.py`) résout les routes publiques via **Meilisearch FFBB**
+  (`meilisearch-prod.ffbb.app`), complète avec **SportsRegions** (`/ffbb/poules/{{pid}}`) et l'**archive SQLite**
+  (`poule_archive.db`, matching ID-First sur `idOrganismeEquipe1/2`), et enrichit horaires/salles avec **Score'n'co**.
+- **Logos AURA** : embarqués dans `data/logos/` et servis par `/api/v1/assets/{{uuid}}` (sync `sync-aura-logos.yml`).
+
 ## Variables d'environnement
-Le SDK résout automatiquement les jetons de sécurité via les variables d'environnement suivantes
-ou interroge l'API publique en cache en cas d'absence :
+Le SDK résout automatiquement les jetons de sécurité via les variables d'environnement suivantes :
 
 | Variable | Défaut | Usage |
 |----------|--------|-------|
-| `API_FFBB_APP_BEARER_TOKEN` | — | Jeton Bearer de sécurité pour requêter directement l'API FFBB (api.ffbb.app) |
-| `MEILISEARCH_BEARER_TOKEN` | — | Jeton Bearer de sécurité pour interroger le moteur Meilisearch (meilisearch-prod.ffbb.app) |
+| `FFBB_ENABLE_DIRECTUS` | `0` | Désactive Directus en production (architecture 100 % Meilisearch-First) |
+| `MEILISEARCH_BEARER_TOKEN` | — | Jeton Bearer pour interroger Meilisearch (`meilisearch-prod.ffbb.app`) |
+| `API_FFBB_APP_BEARER_TOKEN` | — | Opt-in uniquement si `FFBB_ENABLE_DIRECTUS=1` |
 
 ## Règles de comportement des agents
 - **RTK OBLIGATOIRE** : Utilisez TOUJOURS le préfixe `rtk` pour toutes les commandes terminal

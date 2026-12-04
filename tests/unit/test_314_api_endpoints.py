@@ -77,6 +77,8 @@ async def test_health_ready_endpoint():
             assert data.get("status") == "ready"
             assert data.get("checks", {}).get("directus") == "ok"
             assert data.get("checks", {}).get("meilisearch") == "ok"
+            assert "rss_mb" in data.get("runtime", {})
+            assert "sportsregions_cache" in data.get("runtime", {})
 
 
 @pytest.mark.asyncio

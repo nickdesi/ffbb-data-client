@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.53] - 2026-12-04
+
+### Changed
+- **Observabilité `/health/ready` (`api.py`)** : expose `runtime` (`pid`, `rss_mb`, `sportsregions_cache`, `poule_comp_cache`) et évite tout appel Directus quand `FFBB_ENABLE_DIRECTUS=0` (`checks.directus = "disabled"`).
+- **CI/CD orientée production (`.github/workflows/`)** : désactivation des crons automatiques obsolètes sur Directus (`update-ffbb-api-discovery.yml`, `keep-ffbb-api-discovery-alive.yml` en `workflow_dispatch` uniquement) et ajout de `prod-health-smoke.yml` sur les endpoints live de `https://ffbb-api.desimone.fr`.
+- **Documentation (`AGENTS.md`, `tools/update_agents_md.py`)** : alignement sur la pile réelle Meilisearch-First + SportsRegions + Archive SQLite + Score'n'co.
+
 ## [2.4.52] - 2026-12-04
 
 ### Fixed

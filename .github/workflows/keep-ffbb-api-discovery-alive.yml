@@ -1,11 +1,7 @@
 name: Keep FFBB API Discovery Alive
 
 on:
-  schedule:
-    # Safety net: GitHub may silently stop firing the main schedule.
-    # Check every 6h that the discovery workflow ran in the last 22h and
-    # trigger it manually if not, guaranteeing at least one run per day.
-    - cron: '19 */6 * * *'
+  # Relance automatique désactivée : le pipeline prod est 100 % Meilisearch-First (prod-health-smoke.yml).
   workflow_dispatch:
 
 permissions:

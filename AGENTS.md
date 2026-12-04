@@ -1,8 +1,8 @@
 # FFBB Data Client SDK
 
 > ⚠️ **Fichier auto-généré** par `tools/update_agents_md.py` — ne pas modifier manuellement.
-> Dernière mise à jour : ffbb-data-client | SDK total : ~20017 lignes de code
-> (clients: 6472, models: 9825, utils: 2479, helpers: 1241)
+> Dernière mise à jour : ffbb-data-client | SDK total : ~23136 lignes de code
+> (clients: 6521, models: 9825, utils: 2803, helpers: 3987)
 
 ## Langue
 Tous les documents de travail (walkthrough.md, implementation_plan.md) DOIVENT être en français.
@@ -19,14 +19,21 @@ Le SDK expose les méthodes directes de récupération de données suivantes via
 Le SDK expose également des méthodes de recherche optimisées avec facettes, géolocalisation et filtres via Meilisearch :
 
 
+## Architecture de Production (`https://ffbb-api.desimone.fr`)
+- **Meilisearch-First (`FFBB_ENABLE_DIRECTUS=0`)** : `api.ffbb.app` / `bo.ffbb.com` (Directus) étant bloqués par BunnyCDN WAF,
+  le serveur FastAPI (`src/ffbb_data_client/api.py`) résout les routes publiques via **Meilisearch FFBB**
+  (`meilisearch-prod.ffbb.app`), complète avec **SportsRegions** (`/ffbb/poules/{pid}`) et l'**archive SQLite**
+  (`poule_archive.db`, matching ID-First sur `idOrganismeEquipe1/2`), et enrichit horaires/salles avec **Score'n'co**.
+- **Logos AURA** : embarqués dans `data/logos/` et servis par `/api/v1/assets/{uuid}` (sync `sync-aura-logos.yml`).
+
 ## Variables d'environnement
-Le SDK résout automatiquement les jetons de sécurité via les variables d'environnement suivantes
-ou interroge l'API publique en cache en cas d'absence :
+Le SDK résout automatiquement les jetons de sécurité via les variables d'environnement suivantes :
 
 | Variable | Défaut | Usage |
 |----------|--------|-------|
-| `API_FFBB_APP_BEARER_TOKEN` | — | Jeton Bearer de sécurité pour requêter directement l'API FFBB (api.ffbb.app) |
-| `MEILISEARCH_BEARER_TOKEN` | — | Jeton Bearer de sécurité pour interroger le moteur Meilisearch (meilisearch-prod.ffbb.app) |
+| `FFBB_ENABLE_DIRECTUS` | `0` | Désactive Directus en production (architecture 100 % Meilisearch-First) |
+| `MEILISEARCH_BEARER_TOKEN` | — | Jeton Bearer pour interroger Meilisearch (`meilisearch-prod.ffbb.app`) |
+| `API_FFBB_APP_BEARER_TOKEN` | — | Opt-in uniquement si `FFBB_ENABLE_DIRECTUS=1` |
 
 ## Règles de comportement des agents
 - **RTK OBLIGATOIRE** : Utilisez TOUJOURS le préfixe `rtk` pour toutes les commandes terminal
@@ -69,13 +76,13 @@ Ces directives inspirées d'Andrej Karpathy visent à éliminer les erreurs de c
 ```
 src/ffbb_data_client/
 ├── __init__.py            # Point d'entrée du SDK, expose FFBBDataClient et FFBBTokens
-├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6472 lignes)
+├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6521 lignes)
 ├── config.py              # Configuration centralisée (URLs, Headers, Endpoints, Facettes)
 ├── data/                  # Ressources et données statiques
-├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈1241 lignes)
+├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈3987 lignes)
 ├── models/                # Modèles de données Pydantic type-safe (≈9825 lignes)
 ├── py.typed               # Marqueur pour la compatibilité avec mypy
-└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈2479 lignes)
+└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈2803 lignes)
 ```
 
 ## Conventions de code

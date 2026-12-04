@@ -1,0 +1,25 @@
+name: Prod Health Smoke Check
+
+on:
+  schedule:
+    - cron: '13 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: prod-health-smoke
+  cancel-in-progress: true
+
+jobs:
+  smoke-check:
+    name: Verify ffbb-api.desimone.fr live endpoints
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check live REST endpoints
+        run: |
+          set -euo pipefail
+          for path in "/health/ready" "/api/v1/poule/200000003062694" "/api/v1/club/9326/matches?limit=5" "/api/v1/club/9282/teams"; do
+            url="https://ffbb-api.desimone.fr${path}"
+            echo "Checking ${url}..."
+            curl --fail --silent --show-error --retry 3 --retry-delay 2 --max-time 15 "${url}" > /dev/null
+            echo "OK: ${path}"
+          done

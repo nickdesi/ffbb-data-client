@@ -35,6 +35,8 @@ from .clients.ffbb_data_client import FFBBDataClient
 from .config import API_FFBB_BASE_URL
 from .helpers.club_acronyms import resolve_club_acronym
 from .helpers.meilisearch_fallback import (
+    _POULE_TO_COMP_CACHE,
+    _SPORTSREGIONS_CACHE,
     club_rencontres_from_meilisearch,
     fetch_sportsregions_poule_rencontres,
     organisme_from_meilisearch,
@@ -203,6 +205,10 @@ class ReadinessResponse(BaseModel):
     checks: dict[str, str] = Field(
         description="État individuel des dépendances amont (Directus, Meilisearch)"
     )
+    runtime: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Télémétrie worker (rss_mb, tailles des caches mémoire)",
+    )
 
 
 COMMON_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -246,7 +252,7 @@ l'ensemble des données publiques de la **Fédération Française de BasketBall*
 - ⭐ **Code Source GitHub** : [`https://github.com/nickdesi/ffbb-data-client`](https://github.com/nickdesi/ffbb-data-client)
 - 📖 **Documentation Sphinx complète** : [`https://nickdesi.github.io/ffbb-data-client/`](https://nickdesi.github.io/ffbb-data-client/)
 """,
-    version="2.4.52",
+    version="2.4.53",
     contact={
         "name": "FFBB Data Client — Support & Open Data",
         "url": "https://github.com/nickdesi/ffbb-data-client/issues",
@@ -892,21 +898,27 @@ async def health():
     response_model=ReadinessResponse,
 )
 async def health_ready(response: Response):
-    """Vérifie la disponibilité réelle du serveur et de ses dépendances amont (Directus & Meilisearch)."""
+    """Vérifie la disponibilité réelle du serveur, de Meilisearch et expose la télémétrie worker."""
     client = get_client()
     checks: dict[str, str] = {}
     is_ready = True
 
-    try:
-        saisons = await client.get_saisons_async()
-        checks["directus"] = "ok" if saisons else "empty"
-    except Exception as e:
-        logger.warning("Erreur check readiness directus: %s", e)
-        checks["directus"] = "error"
-        is_ready = False
-    # Bloqué mais servi via Meilisearch : dégradé, pas indisponible.
-    if waf_blocked_hosts():
-        checks["directus"] = "waf_blocked"
+    directus_disabled = type(client).__name__ == "FFBBDataClient" and os.getenv(
+        "FFBB_ENABLE_DIRECTUS", "0"
+    ).lower() in ("0", "false", "no")
+    if directus_disabled:
+        checks["directus"] = "disabled"
+    else:
+        try:
+            saisons = await client.get_saisons_async()
+            checks["directus"] = "ok" if saisons else "empty"
+        except Exception as e:
+            logger.warning("Erreur check readiness directus: %s", e)
+            checks["directus"] = "error"
+            is_ready = False
+        # Bloqué mais servi via Meilisearch : dégradé, pas indisponible.
+        if waf_blocked_hosts():
+            checks["directus"] = "waf_blocked"
 
     try:
         res = await asyncio.to_thread(client.multi_search, name="Clermont")
@@ -924,6 +936,12 @@ async def health_ready(response: Response):
         "service": "ffbb-data-client-api",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "checks": checks,
+        "runtime": {
+            "pid": os.getpid(),
+            "rss_mb": round(_get_process_rss_mb(), 1),
+            "sportsregions_cache": len(_SPORTSREGIONS_CACHE),
+            "poule_comp_cache": len(_POULE_TO_COMP_CACHE),
+        },
     }
 
 
