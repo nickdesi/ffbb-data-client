@@ -27,6 +27,7 @@ COPY --from=builder /app/data/logos /app/data/logos
 
 RUN pip uninstall -y setuptools wheel && \
     rm -rf /usr/local/lib/python3.12/site-packages/setuptools* /usr/local/lib/python3.12/ensurepip && \
+    find /usr /var /root -iname "*setuptools*" -prune -exec rm -rf {} + && \
     groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin appuser && \
     mkdir -p /app/data/archive /app/.cache && \
