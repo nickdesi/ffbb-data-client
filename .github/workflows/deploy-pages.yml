@@ -37,6 +37,7 @@ jobs:
           VERSION=${LATEST_TAG#v}
           echo "Dernière version trouvée : $VERSION. Injection dans le JSON-LD Schema..."
           sed -i "s/\"softwareVersion\": \"[^\"]*\"/\"softwareVersion\": \"$VERSION\"/g" website/index.html
+          sed -i -E "s/(PyPI v|Package PyPI \(v|⚡ v)[0-9]+\.[0-9]+\.[0-9]+/\1$VERSION/g" website/index.html
 
       - name: Add Pages marker
         run: touch website/.nojekyll
