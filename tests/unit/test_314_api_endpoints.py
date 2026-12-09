@@ -14,7 +14,7 @@ from ffbb_data_client.api import app
 async def test_search_merges_club_acronym_hits():
     transport = ASGITransport(app=app)
     mock_client = MagicMock()
-    mock_client.multi_search = MagicMock(
+    mock_client.multi_search_async = AsyncMock(
         return_value=[
             {
                 "index_uid": "ffbbserver_organismes",
@@ -36,7 +36,7 @@ async def test_search_merges_club_acronym_hits():
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             r = await ac.get("/api/v1/search?query=jav")
     assert r.status_code == 200
-    mock_client.multi_search.assert_called_with(name="jav")
+    mock_client.multi_search_async.assert_called_with(name="jav")
     assert [h["id"] for h in r.json()[0]["hits"]] == ["2", "9220", "1"]
 
 
@@ -67,7 +67,7 @@ async def test_health_ready_endpoint():
     transport = ASGITransport(app=app)
     mock_client = MagicMock()
     mock_client.get_saisons_async = AsyncMock(return_value=[{"id": "1037"}])
-    mock_client.multi_search = MagicMock(return_value=[{"hits": []}])
+    mock_client.multi_search_async = AsyncMock(return_value=[{"hits": []}])
 
     with patch("ffbb_data_client.api.get_client", return_value=mock_client):
         async with AsyncClient(transport=transport, base_url="http://test") as ac:

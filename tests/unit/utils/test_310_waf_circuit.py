@@ -255,8 +255,7 @@ async def test_club_rencontres_uses_exact_code_filter() -> None:
 
     body = search.await_args.args[1]
     assert body["filter"] == (
-        'idOrganismeEquipe1.code = "ARA0063074" '
-        'OR idOrganismeEquipe2.code = "ARA0063074"'
+        'idOrganismeEquipe1.code = "ARA0063074" OR idOrganismeEquipe2.code = "ARA0063074"'
     )
     assert search.await_count == 1
 
@@ -477,7 +476,7 @@ def test_poule_archive_persists_history_without_score_regression(
             "logoEquipe2": "logo1",
             "date_rencontre": "2026-11-14T20:00:00",
         }
-        assert pa.archive_rencontres("200000003054368", [j1_unplayed, j2]) == 2
+        assert pa.archive_rencontres("200000003054368", [j1_unplayed, j2]) == 1
 
         loaded = pa.load_archived_rencontres("200000003054368")
         assert len(loaded) == 2

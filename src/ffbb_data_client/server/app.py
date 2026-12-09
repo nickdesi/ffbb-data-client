@@ -1,0 +1,186 @@
+"""FastAPI application factory, lifespan management, and client singleton."""
+
+from __future__ import annotations
+
+import asyncio
+import gc
+import os
+import signal
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.openapi.utils import get_openapi
+
+from ..clients.ffbb_data_client import FFBBDataClient
+from ..utils.retry_utils import aclose_default_clients
+from ..utils.secure_logging import get_secure_logger
+from .middleware import register_middlewares_and_handlers
+from .routers import (
+    assets_router,
+    clubs_router,
+    ops_router,
+    poules_router,
+    register_static_routes,
+    rencontres_router,
+    search_router,
+)
+from .routers.ops import _get_process_rss_mb
+
+logger = get_secure_logger("ffbb_data_client.api")
+
+_client: FFBBDataClient | None = None
+
+
+def get_client() -> FFBBDataClient:
+    """Return the global FFBBDataClient singleton."""
+    global _client
+    if _client is None:
+        _client = FFBBDataClient.create()
+    return _client
+
+
+def _resolve_watchdog_thresholds_mb() -> tuple[float, float]:
+    """Retourne les seuils (gc_mb, max_rss_mb) selon le mode mono/multi-worker."""
+    is_worker_child = os.getppid() > 1
+    default_max = 300.0 if is_worker_child else 500.0
+    try:
+        max_rss = float(os.getenv("FFBB_WATCHDOG_MAX_RSS_MB", str(default_max)))
+    except ValueError:
+        max_rss = default_max
+    gc_rss = max(120.0, round(max_rss * 0.72, 1))
+    return gc_rss, max_rss
+
+
+async def _memory_watchdog_task() -> None:
+    """Watchdog périodique pour prévenir toute fuite mémoire et recycler le worker si nécessaire."""
+    gc_mb, max_rss_mb = _resolve_watchdog_thresholds_mb()
+    while True:
+        await asyncio.sleep(60)
+        try:
+            rss_mb = _get_process_rss_mb()
+            if rss_mb > gc_mb:
+                gc.collect()
+                new_rss_mb = _get_process_rss_mb()
+                logger.info(
+                    "Watchdog mémoire : RSS était de %.1f Mo, après gc.collect(): %.1f Mo",
+                    rss_mb,
+                    new_rss_mb,
+                )
+                if new_rss_mb > max_rss_mb:
+                    logger.critical(
+                        "Watchdog mémoire : seuil critique dépassé (%.1f Mo > %.1f Mo). Déclenchement arrêt gracieux pour recyclage.",
+                        new_rss_mb,
+                        max_rss_mb,
+                    )
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    break
+        except Exception as e:
+            logger.debug("Watchdog mémoire exception: %s", e)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Lifespan context manager for startup and graceful shutdown."""
+    watchdog = asyncio.create_task(_memory_watchdog_task())
+    try:
+        yield
+    finally:
+        watchdog.cancel()
+        await asyncio.gather(watchdog, return_exceptions=True)
+        from ..helpers import scorenco_fallback
+        from ..helpers.meilisearch_fallback import aclose_sportsregions_client
+        from ..helpers.poule_archive import close_archive
+
+        global _client
+        if _client is not None:
+            await _client.aclose()
+            _client = None
+        if hasattr(scorenco_fallback, "aclose"):
+            await scorenco_fallback.aclose()
+        await aclose_sportsregions_client()
+        close_archive()
+        await aclose_default_clients()
+
+
+TAGS_METADATA = [
+    {
+        "name": "Clubs",
+        "description": "Fiches détaillées, contacts, gymnases et liste des équipes engagées des 4 500+ clubs affiliés FFBB.",
+    },
+    {
+        "name": "Matchs & Calendriers",
+        "description": "Calendriers officiels, programmation des rencontres, dates, horaires et résolution des gymnases.",
+    },
+    {
+        "name": "Compétitions & Poules",
+        "description": "Compositions de poules, classements officiels détaillés (points, victoires, défaites, goal-average) et résultats.",
+    },
+    {
+        "name": "Scores en Direct",
+        "description": "Scores live en temps réel, statut et évolution des matchs en direct le week-end sur toutes les divisions.",
+    },
+    {
+        "name": "Recherche & Meilisearch",
+        "description": "Moteur de recherche rapide multi-index : clubs, compétitions, tournois 3x3, gymnases et arbitres.",
+    },
+    {
+        "name": "Monitoring & Diagnostic",
+        "description": "Health check, diagnostic des connexions Directus/Meilisearch et état de fonctionnement du service.",
+    },
+]
+
+app = FastAPI(
+    title="FFBB Data Client API",
+    description="""
+API REST Publique Officieuse (Open Source) pour l'écosystème du Basketball Français (**FFBB**).
+
+Propulsée par **ffbb-data-client**, cette interface unifie l'accès aux données officielles de la **Fédération Française de Basketball** (clubs, calendriers, résultats, classements, scores en direct et recherche avancée).
+    """,
+    version="2.0.0",
+    openapi_tags=TAGS_METADATA,
+    docs_url=None,
+    redoc_url=None,
+    lifespan=lifespan,
+    contact={
+        "name": "Équipe ffbb-data-client",
+        "url": "https://github.com/nickdesi/ffbb-data-client",
+    },
+    license_info={
+        "name": "MIT License",
+        "url": "https://opensource.org/licenses/MIT",
+    },
+)
+
+
+def custom_openapi() -> dict[str, Any]:
+    if app.openapi_schema:
+        return app.openapi_schema
+    openapi_schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+        tags=TAGS_METADATA,
+    )
+    openapi_schema["servers"] = [
+        {
+            "url": "https://ffbb-api.desimone.fr",
+            "description": "Serveur de Production (Temps Réel & Haute Disponibilité)",
+        },
+        {"url": "/", "description": "Serveur Local / Développement"},
+    ]
+    app.openapi_schema = openapi_schema
+    return app.openapi_schema
+
+
+app.openapi = custom_openapi  # type: ignore[method-assign]
+
+register_middlewares_and_handlers(app)
+app.include_router(ops_router)
+app.include_router(search_router)
+app.include_router(clubs_router)
+app.include_router(poules_router)
+app.include_router(rencontres_router)
+app.include_router(assets_router)
+register_static_routes(app)
