@@ -17,14 +17,19 @@ FROM python:3.12-slim AS runner
 
 WORKDIR /app
 
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 COPY --from=builder /app/data/logos /app/data/logos
 
-RUN groupadd --gid 10001 appuser && \
+RUN pip install --no-cache-dir --upgrade "setuptools>=78.1.1" && \
+    groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin appuser && \
-    mkdir -p /app/data/archive && \
-    chown -R appuser:appuser /app/data
+    mkdir -p /app/data/archive /app/.cache && \
+    chown -R appuser:appuser /app/data /app/.cache
 
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8000
