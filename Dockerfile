@@ -25,8 +25,8 @@ COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/pytho
 COPY --from=builder /usr/local/bin /usr/local/bin
 COPY --from=builder /app/data/logos /app/data/logos
 
-RUN pip uninstall -y setuptools wheel && \
-    rm -rf /usr/local/lib/python3.12/site-packages/setuptools* /usr/local/lib/python3.12/ensurepip && \
+RUN pip uninstall -y setuptools wheel pip && \
+    rm -rf /usr/local/lib/python3.12/site-packages/setuptools* /usr/local/lib/python3.12/site-packages/pip* /usr/local/lib/python3.12/ensurepip && \
     find /usr /var /root -iname "*setuptools*" -prune -exec rm -rf {} + && \
     groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin appuser && \
