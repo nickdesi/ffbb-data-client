@@ -24,6 +24,7 @@ RUN apt-get update && \
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 COPY --from=builder /app/data/logos /app/data/logos
+COPY --from=builder /app/website /app/website
 
 RUN pip uninstall -y setuptools wheel pip && \
     rm -rf /usr/local/lib/python3.12/site-packages/setuptools* /usr/local/lib/python3.12/site-packages/pip* /usr/local/lib/python3.12/ensurepip && \

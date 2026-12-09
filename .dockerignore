@@ -16,10 +16,9 @@ __pycache__
 *.py[cod]
 *$py.class
 
-# Tests, docs, website & dev scripts
+# Tests, docs & dev scripts
 tests
 docs
-website
 examples
 scripts
 tools
