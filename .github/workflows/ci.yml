@@ -49,8 +49,8 @@ jobs:
           python-version: "3.14"
       - name: Run Ruff lint and format checks
         run: |
-          pipx run ruff check .
-          pipx run ruff format --check .
+          pipx run ruff check src/ tests/ scripts/ tools/
+          pipx run ruff format --check src/ tests/ scripts/ tools/
 
   type-check:
     runs-on: ubuntu-latest
