@@ -17,24 +17,25 @@ FROM python:3.12-slim AS runner
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
-COPY --from=builder /app /app
+COPY --from=builder /app/data/logos /app/data/logos
+
+RUN groupadd --gid 10001 appuser && \
+    useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin appuser && \
+    mkdir -p /app/data/archive && \
+    chown -R appuser:appuser /app/data
 
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8000
 ENV HOST=0.0.0.0
 ENV REQUIRE_EGRESS_PROXY="0"
-ENV API_FFBB_APP_BEARER_TOKEN="bvBdsqADOnQmvFNzDRQnzYYw2g2J1ad6"
-ENV MEILISEARCH_BEARER_TOKEN="98f07e4d3869853c218a0f65edce2ae56cc670728d9bcb8b035a5107ce1b55dc"
+
+USER appuser
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-  CMD curl -f http://localhost:8000/health || exit 1
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)" || exit 1
 
 CMD ["uvicorn", "ffbb_data_client.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--limit-max-requests", "5000", "--limit-max-requests-jitter", "500"]

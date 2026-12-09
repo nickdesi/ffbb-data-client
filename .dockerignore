@@ -1,0 +1,49 @@
+# Version control & CI
+.git
+.gitignore
+.gitattributes
+.github
+.pre-commit-config.yaml
+
+# Virtualenvs & caches
+.venv*
+.tox
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.cache
+__pycache__
+*.py[cod]
+*$py.class
+
+# Tests, docs, website & dev scripts
+tests
+docs
+website
+examples
+scripts
+tools
+
+# Logs, coverage & local artifacts
+*.log
+.coverage
+.coverage.*
+coverage.xml
+coverage.lcov
+htmlcov
+build
+dist
+*.egg-info
+.DS_Store
+.env*
+.omc
+.jules
+.agents
+.agent
+graphify-out
+prof
+
+# Non-runtime data
+data/archive
+data/openapi_full.json
+data/type_discovery_raw.json

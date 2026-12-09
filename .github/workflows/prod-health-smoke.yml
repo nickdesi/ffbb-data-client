@@ -5,6 +5,8 @@ on:
     - cron: '13 6 * * *'
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: prod-health-smoke
   cancel-in-progress: true

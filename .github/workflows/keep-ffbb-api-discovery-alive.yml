@@ -4,12 +4,13 @@ on:
   # Relance automatique désactivée : le pipeline prod est 100 % Meilisearch-First (prod-health-smoke.yml).
   workflow_dispatch:
 
-permissions:
-  actions: write
+permissions: {}
 
 jobs:
   ensure-daily-run:
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
       - name: Check last discovery run
         id: check

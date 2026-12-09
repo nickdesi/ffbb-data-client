@@ -3,12 +3,13 @@ name: Deploy landing page to Pages
 on:
   push:
     branches: ["master"]
+    paths:
+      - 'website/**'
   # Permet de lancer manuellement depuis l'onglet Actions
   workflow_dispatch:
 
 # Permissions par défaut minimales
-permissions:
-  contents: read
+permissions: {}
 
 # Permet d'annuler les déploiements obsolètes
 concurrency:
@@ -21,9 +22,11 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
 

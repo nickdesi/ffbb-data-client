@@ -12,7 +12,7 @@ Exécuter localement le même pipeline CI/CD que GitHub Actions pour :
 ## 📋 Prérequis
 
 ### Outils Requis
-- **Python 3.11** (version utilisée par le CI)
+- **Python 3.10+** (recommandé : **Python 3.14**, version principale utilisée par le CI)
 - **tox** : `pipx install tox` ou `pip install tox`
 - **pre-commit** : `pipx install pre-commit` ou `pip install pre-commit`
 
@@ -27,22 +27,12 @@ PYTHON_PATH=${PWD}/src:${PWD}
 
 ## 🚀 Scripts Disponibles
 
-### 1. Script de Diagnostic
-```bash
-./diagnose-ci-issues.sh
-```
-**Utilisation** : Identifie les problèmes potentiels dans votre environnement
-- Vérifie la configuration Python
-- Valide les variables d'environnement
-- Contrôle la structure du projet
-- Teste les imports de base
-
-### 2. Script de CI Complet
+### Script de CI Complet
 ```bash
 ./run-ci-locally.sh
 ```
 **Utilisation** : Réplique exactement le pipeline GitHub Actions
-- Pre-commit hooks (formatage, linting)
+- Pre-commit hooks (Ruff format/lint + hygiène)
 - Construction du package
 - Tests avec le package construit
 - Génération des rapports de couverture
@@ -109,19 +99,18 @@ open htmlcov/index.html
 
 ### Tests Individuels
 ```bash
-# Tester un module spécifique
-python -m unittest tests.test_000_api_ffbb_app_client -v
+# Tester un module spécifique avec pytest
+pytest tests/unit/test_314_api_endpoints.py -v
 
-# Tester avec découverte automatique
-python -m unittest discover tests -v
+# Exécuter la suite unitaire complète
+pytest tests/unit/ -v
 ```
 
 ### Vérification des Hooks
 ```bash
 # Tester un hook spécifique
-pre-commit run black --all-files
-pre-commit run flake8 --all-files
-pre-commit run isort --all-files
+pre-commit run ruff-check --all-files
+pre-commit run ruff-format --all-files
 ```
 
 ### Debug du Package
@@ -137,12 +126,10 @@ python -c "import ffbb_data_client; print('Import successful')"
 ## ❌ Problèmes Fréquents et Solutions
 
 ### 1. Erreurs de Variables d'Environnement
-**Problème** : Tests échouent avec des erreurs d'API
+**Problème** : Tests d'intégration ignorés ou en échec
 **Solution** :
 ```bash
-# Vérifier que les tokens sont chargés
-./diagnose-ci-issues.sh
-# Recharger l'environnement si nécessaire
+# Vérifier le fichier .env et recharger l'environnement si nécessaire
 set -a && source .env && set +a
 ```
 
@@ -150,10 +137,9 @@ set -a && source .env && set +a
 **Problème** : Hooks échouent sur le formatage
 **Solution** :
 ```bash
-# Auto-corriger le formatage
-black src/ tests/
-isort src/ tests/
-autoflake --in-place --remove-all-unused-imports --recursive src/ tests/
+# Auto-corriger le formatage et le lint avec Ruff
+ruff check --fix src/ tests/
+ruff format src/ tests/
 ```
 
 ### 3. Erreurs de Construction du Package
@@ -173,7 +159,7 @@ git tag v1.0.0
 - Dépendances système différentes
 
 **Solutions** :
-1. Utiliser Python 3.11 localement
+1. Utiliser Python 3.14 localement (aligné avec le CI)
 2. Vérifier les GitHub Secrets
 3. Comparer les logs CI avec l'exécution locale
 

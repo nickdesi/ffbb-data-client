@@ -3,10 +3,115 @@
 requires = ["setuptools>=83.0.0", "setuptools_scm[toml]>=10.2.0"]
 build-backend = "setuptools.build_meta"
 
+[project]
+name = "ffbb-data-client"
+dynamic = ["version"]
+description = "API FFBB — SDK Python moderne & asynchrone pour les donnees officielles de la Federation Francaise de BasketBall (clubs, classements, calendriers, lives, Meilisearch). Alternative moderne a ffbb-api-client."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE.txt"]
+authors = [
+    { name = "nickdesi", email = "nicolas.desimone@gmail.com" },
+]
+requires-python = ">=3.10"
+keywords = [
+    "ffbb-api",
+    "api-ffbb",
+    "ffbb",
+    "api",
+    "basketball",
+    "basket-france",
+    "statistiques",
+    "python-sdk",
+    "pydantic",
+    "asynchrone",
+    "meilisearch",
+    "ffbb-api-client",
+    "ffbb-api-client-v2",
+    "open-data-basket",
+    "live-scores",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Intended Audience :: Developers",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
+    "Framework :: AsyncIO",
+    "Operating System :: OS Independent",
+    "Natural Language :: French",
+]
+dependencies = [
+    "python-dotenv>=1.2.2",
+    "python-dateutil>=2.9.0.post0",
+    "httpx>=0.28.1",
+    "hishel[async]>=1.3.0,<2.0.0",
+    "pydantic>=2.13.4",
+]
+
+[project.urls]
+Homepage = "https://ffbb-api.desimone.fr/"
+Documentation = "https://ffbb-api.desimone.fr/docs"
+Source = "https://github.com/nickdesi/ffbb-data-client"
+Changelog = "https://github.com/nickdesi/ffbb-data-client/blob/master/CHANGELOG.md"
+Tracker = "https://github.com/nickdesi/ffbb-data-client/issues"
+"Release Notes" = "https://github.com/nickdesi/ffbb-data-client/blob/master/RELEASE_NOTES.md"
+
+[project.optional-dependencies]
+server = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.34.0",
+    "starlette>=0.45.0",
+]
+testing = [
+    "setuptools>=83.0.0",
+    "coverage>=7.13.5",
+    "pytest>=9.0.3",
+    "pytest-xdist>=3.8.0",
+    "pytest-cov>=7.1.0",
+    "respx>=0.23.1",
+    "pytest-asyncio>=1.3.0",
+    "readme_renderer[md]>=44.0",
+]
+typing = [
+    "types-python-dateutil>=2.9.0.20260408",
+]
+
+[tool.setuptools]
+zip-safe = false
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+exclude = ["tests"]
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+"ffbb_data_client.data" = ["*.json"]
+
+[tool.setuptools.exclude-package-data]
+"ffbb_data_client.data" = ["openapi_full.json"]
+
 [tool.setuptools_scm]
 # For smarter version schemes and other configuration options,
 # check out https://github.com/pypa/setuptools_scm
 version_scheme = "no-guess-dev"
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+extend-exclude = ["docs/conf.py", ".agent"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E203", "E501"]
 
 [tool.mypy]
 python_version = "3.14"
