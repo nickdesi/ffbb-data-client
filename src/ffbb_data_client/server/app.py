@@ -15,7 +15,7 @@ from fastapi.openapi.utils import get_openapi
 from ..clients.ffbb_data_client import FFBBDataClient
 from ..utils.retry_utils import aclose_default_clients
 from ..utils.secure_logging import get_secure_logger
-from .middleware import register_middlewares_and_handlers
+from .middleware import _get_process_rss_mb, register_middlewares_and_handlers
 from .routers import (
     assets_router,
     clubs_router,
@@ -25,7 +25,6 @@ from .routers import (
     rencontres_router,
     search_router,
 )
-from .routers.ops import _get_process_rss_mb
 
 logger = get_secure_logger("ffbb_data_client.api")
 

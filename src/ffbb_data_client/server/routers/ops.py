@@ -22,6 +22,7 @@ from ..compat import api_attr
 from ..middleware import (
     _API_START_TIME,
     _LATENCY_BUCKETS,
+    _get_process_rss_mb,
     _http_inflight,
     _http_latency_bucket_counts,
     _http_latency_count,
@@ -53,21 +54,6 @@ class ReadinessResponse(BaseModel):
         ..., examples=[{"directus": "disabled", "meilisearch": "ok"}]
     )
     runtime: dict[str, Any] = Field(default_factory=dict)
-
-
-def _get_process_rss_mb() -> float:
-    """Mesure le RSS mémoire du processus en Mo de manière native et ultra-légère."""
-    try:
-        with open("/proc/self/statm") as f:
-            pages = int(f.read().split()[1])
-            return (pages * os.sysconf("SC_PAGE_SIZE")) / (1024 * 1024)
-    except Exception:
-        try:
-            import resource
-
-            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
-        except Exception:
-            return 0.0
 
 
 def get_client() -> Any:

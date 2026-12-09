@@ -25,6 +25,21 @@ _http_inflight: int = 0
 _metrics_lock = threading.Lock()
 
 
+def _get_process_rss_mb() -> float:
+    """Mesure le RSS mémoire du processus en Mo de manière native et ultra-légère."""
+    try:
+        with open("/proc/self/statm") as f:
+            pages = int(f.read().split()[1])
+            return (pages * os.sysconf("SC_PAGE_SIZE")) / (1024 * 1024)
+    except Exception:
+        try:
+            import resource
+
+            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+        except Exception:
+            return 0.0
+
+
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
     code_map = {
         400: "BAD_REQUEST",

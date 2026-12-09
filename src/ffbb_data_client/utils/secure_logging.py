@@ -127,6 +127,11 @@ class SecureLogger:
             for arg in args
         )
         req_id = REQUEST_ID_CTX.get()
+        safe_req_id = (
+            str(req_id).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+            if req_id
+            else None
+        )
         if os.getenv("FFBB_LOG_JSON", "0").lower() in ("1", "true", "yes"):
             try:
                 rendered = clean_message % clean_args if clean_args else clean_message
@@ -138,17 +143,23 @@ class SecureLogger:
                 "logger": self.logger.name,
                 "message": rendered,
             }
-            if req_id:
-                payload["request_id"] = req_id
+            if safe_req_id:
+                payload["request_id"] = safe_req_id
+            serialized = (
+                json.dumps(payload, ensure_ascii=False)
+                .replace("\r\n", " ")
+                .replace("\r", " ")
+                .replace("\n", " ")
+            )
             self.logger.log(
                 level,
-                json.dumps(payload, ensure_ascii=False),
+                serialized,
                 **kwargs,
             )
             return
 
-        if req_id:
-            clean_message = f"[req={req_id}] {clean_message}"
+        if safe_req_id:
+            clean_message = f"[req={safe_req_id}] {clean_message}"
         self.logger.log(level, clean_message, *clean_args, **kwargs)
 
     def debug(self, message: str, *args, **kwargs):

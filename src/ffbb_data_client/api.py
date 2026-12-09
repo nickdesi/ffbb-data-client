@@ -6,7 +6,7 @@ imported or monkeypatched by existing test suites.
 
 from __future__ import annotations
 
-import os  # noqa: F401
+import os
 
 from .helpers.club_acronyms import resolve_club_acronym
 from .helpers.meilisearch_fallback import (
@@ -139,6 +139,7 @@ __all__ = [
     "metrics",
     "normalize_team_name",
     "organisme_from_meilisearch",
+    "os",
     "prometheus_metrics_middleware",
     "request_id_and_security_headers_middleware",
     "resolve_club_acronym",
