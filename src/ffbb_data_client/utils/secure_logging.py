@@ -5,8 +5,31 @@ This module provides logging utilities that automatically mask sensitive informa
 like API tokens and authentication credentials.
 """
 
+import contextvars
+import json
 import logging
+import os
 import re
+from datetime import datetime, timezone
+
+REQUEST_ID_CTX: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "request_id", default=""
+)
+
+
+def get_request_id() -> str:
+    """Return the current request_id from contextvars (empty string if unset)."""
+    return REQUEST_ID_CTX.get()
+
+
+def set_request_id(request_id: str) -> contextvars.Token[str]:
+    """Bind request_id into the current async/thread context."""
+    return REQUEST_ID_CTX.set(request_id)
+
+
+def reset_request_id(token: contextvars.Token[str]) -> None:
+    """Restore previous request_id context."""
+    REQUEST_ID_CTX.reset(token)
 
 
 class SecureLogger:
@@ -103,6 +126,29 @@ class SecureLogger:
             )
             for arg in args
         )
+        req_id = REQUEST_ID_CTX.get()
+        if os.getenv("FFBB_LOG_JSON", "0").lower() in ("1", "true", "yes"):
+            try:
+                rendered = clean_message % clean_args if clean_args else clean_message
+            except Exception:
+                rendered = clean_message
+            payload = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "level": logging.getLevelName(level),
+                "logger": self.logger.name,
+                "message": rendered,
+            }
+            if req_id:
+                payload["request_id"] = req_id
+            self.logger.log(
+                level,
+                json.dumps(payload, ensure_ascii=False),
+                **kwargs,
+            )
+            return
+
+        if req_id:
+            clean_message = f"[req={req_id}] {clean_message}"
         self.logger.log(level, clean_message, *clean_args, **kwargs)
 
     def debug(self, message: str, *args, **kwargs):

@@ -25,6 +25,7 @@ from ..config import (
     MEILISEARCH_INDEX_RENCONTRES,
     MEILISEARCH_INDEX_SALLES,
 )
+from ..utils.input_validation import escape_meilisearch_value
 from .http_requests_utils import http_post_json_async
 from .poule_archive import (
     archive_rencontres,
@@ -1042,8 +1043,7 @@ async def club_rencontres_from_meilisearch(club_code: str) -> list[dict[str, Any
         {
             "q": "",
             "filter": (
-                f'idOrganismeEquipe1.code = "{club_code}" '
-                f'OR idOrganismeEquipe2.code = "{club_code}"'
+                f'idOrganismeEquipe1.code = "{club_code}" OR idOrganismeEquipe2.code = "{club_code}"'
             ),
             "limit": 1000,
         },
@@ -1275,13 +1275,17 @@ async def rencontre_from_meilisearch(
     if not rid:
         return None
 
+    archived = load_archived_rencontre_by_id(rid)
+    if archived is not None:
+        return dict(archived)
+
     index = await _get_rencontres_meta_index()
     meta = index.get(rid)
     if meta is not None:
         cid, ts = meta
         filters: list[str] = []
         if cid:
-            safe_cid = cid.replace('"', '\\"')
+            safe_cid = escape_meilisearch_value(cid)
             filters.append(f'competitionId.id = "{safe_cid}"')
         if ts is not None:
             filters.append(f"date_rencontre_timestamp = {int(ts)}")
@@ -1296,8 +1300,7 @@ async def rencontre_from_meilisearch(
             if match is not None:
                 return _normalize_rencontre_hit(match)
 
-    archived = load_archived_rencontre_by_id(rid)
-    return dict(archived) if archived is not None else None
+    return None
 
 
 async def lives_from_meilisearch() -> list[dict[str, Any]]:

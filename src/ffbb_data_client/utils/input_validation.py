@@ -358,3 +358,8 @@ def validate_search_query(query: str | None, field_name: str = "query") -> str |
         raise ValidationError(f"{field_name} contains invalid characters")
 
     return query_stripped
+
+
+def escape_meilisearch_value(val: str) -> str:
+    """Escape backslashes and double quotes for safe Meilisearch filter interpolation."""
+    return str(val).replace("\\", "\\\\").replace('"', '\\"')

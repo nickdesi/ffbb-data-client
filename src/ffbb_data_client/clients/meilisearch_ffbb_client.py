@@ -38,6 +38,7 @@ from ..models.rencontres_multi_search_query import RencontresMultiSearchQuery
 from ..models.salles_multi_search_query import SallesMultiSearchQuery
 from ..models.terrains_multi_search_query import TerrainsMultiSearchQuery
 from ..models.tournois_multi_search_query import TournoisMultiSearchQuery
+from ..utils.input_validation import escape_meilisearch_value
 
 
 class MeilisearchFFBBClient(MeilisearchClientExtension):
@@ -125,7 +126,7 @@ class MeilisearchFFBBClient(MeilisearchClientExtension):
         limit: int = 200,
         cached_session: Client | None = None,
     ) -> OrganismesMultiSearchResult | None:
-        filter_str = f'commune = "{city_name}"'
+        filter_str = f'commune = "{escape_meilisearch_value(city_name)}"'
         return self.search_organismes(
             name=q, filter=[filter_str], limit=limit, cached_session=cached_session
         )
@@ -453,9 +454,16 @@ class MeilisearchFFBBClient(MeilisearchClientExtension):
     ) -> EngagementsMultiSearchResult | None:
         filters: list[str] = [f"_geoRadius({lat}, {lng}, {int(radius_km * 1000)})"]
         if sexes:
-            filters.append(" OR ".join(f'sexe = "{s}"' for s in sexes))
+            filters.append(
+                " OR ".join(f'sexe = "{escape_meilisearch_value(s)}"' for s in sexes)
+            )
         if niveau_codes:
-            filters.append(" OR ".join(f'niveau.code = "{n}"' for n in niveau_codes))
+            filters.append(
+                " OR ".join(
+                    f'niveau.code = "{escape_meilisearch_value(n)}"'
+                    for n in niveau_codes
+                )
+            )
         return self.search_engagements(
             name=q, filter=filters, limit=limit, cached_session=cached_session
         )

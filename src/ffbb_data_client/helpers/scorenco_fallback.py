@@ -12,11 +12,13 @@ import asyncio
 import logging
 import os
 import re
+import threading
 import time
 import unicodedata
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, Generic, TypeVar
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -85,15 +87,63 @@ _CLUB_EVENTS_TTL_S = 900.0
 _COOLDOWN_S = 300.0
 _MAX_CONCURRENCY = 4
 
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+
+class _BoundedLRUCache(Generic[_K, _V]):
+    """Cache LRU thread-safe borné pour éviter toute croissance mémoire illimitée."""
+
+    def __init__(self, maxsize: int = 512) -> None:
+        self._maxsize = maxsize
+        self._data: OrderedDict[_K, _V] = OrderedDict()
+        self._lock = threading.RLock()
+
+    def get(self, key: _K, default: _V | None = None) -> _V | None:
+        with self._lock:
+            if key not in self._data:
+                return default
+            self._data.move_to_end(key)
+            return self._data[key]
+
+    def __getitem__(self, key: _K) -> _V:
+        with self._lock:
+            self._data.move_to_end(key)
+            return self._data[key]
+
+    def __setitem__(self, key: _K, value: _V) -> None:
+        with self._lock:
+            self._data[key] = value
+            self._data.move_to_end(key)
+            while len(self._data) > self._maxsize:
+                self._data.popitem(last=False)
+
+    def __contains__(self, key: object) -> bool:
+        with self._lock:
+            return key in self._data
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
 # pid -> (cached_at_monotonic, rencontres, ttl_seconds)
-_POULE_CACHE: dict[str, tuple[float, list[dict[str, Any]], float]] = {}
+_POULE_CACHE: _BoundedLRUCache[str, tuple[float, list[dict[str, Any]], float]] = (
+    _BoundedLRUCache(maxsize=512)
+)
 _POULE_INFLIGHT: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
 # (norm_club_name, dept) -> (cached_at_monotonic, club_id | None, ttl_seconds)
-_CLUB_ID_CACHE: dict[tuple[str, str], tuple[float, int | None, float]] = {}
+_CLUB_ID_CACHE: _BoundedLRUCache[tuple[str, str], tuple[float, int | None, float]] = (
+    _BoundedLRUCache(maxsize=1024)
+)
 # (sc_club_id, ds, de) -> (cached_at_monotonic, events, ttl_seconds)
-_CLUB_EVENTS_CACHE: dict[
+_CLUB_EVENTS_CACHE: _BoundedLRUCache[
     tuple[int, str, str], tuple[float, list[dict[str, Any]], float]
-] = {}
+] = _BoundedLRUCache(maxsize=512)
 _CLUB_EVENTS_INFLIGHT: dict[
     tuple[int, str, str], asyncio.Task[list[dict[str, Any]]]
 ] = {}
@@ -362,6 +412,14 @@ def _get_client() -> httpx.AsyncClient:
             follow_redirects=True,
         )
     return _CLIENT
+
+
+async def aclose() -> None:
+    """Ferme proprement le client HTTPX partagé Score'n'co."""
+    global _CLIENT
+    if _CLIENT is not None and not _CLIENT.is_closed:
+        await _CLIENT.aclose()
+    _CLIENT = None
 
 
 def clear_scorenco_cache() -> None:

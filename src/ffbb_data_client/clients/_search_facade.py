@@ -35,7 +35,6 @@ from ..models.multi_search_result_salles import SallesMultiSearchResult
 from ..models.multi_search_result_terrains import TerrainsMultiSearchResult
 from ..models.multi_search_result_tournois import TournoisMultiSearchResult
 from ..models.multi_search_results import MultiSearchResult
-from ..models.multi_search_results_class import MultiSearchResults
 from ..models.organismes_multi_search_query import OrganismesMultiSearchQuery
 from ..models.pratiques_multi_search_query import PratiquesMultiSearchQuery
 from ..models.rencontres_multi_search_query import RencontresMultiSearchQuery
@@ -64,9 +63,25 @@ class _SearchFacade:
     # ------------------------------------------------------------------
 
     async def multi_search_async(
-        self, queries: Sequence[MultiSearchQuery] | None = None
-    ) -> MultiSearchResults | None:
-        """Performs a smart multi-search asynchronously."""
+        self,
+        queries: Sequence[MultiSearchQuery] | None = None,
+        *,
+        name: str | None = None,
+    ) -> Any:
+        """Performs a smart multi-search asynchronously.
+
+        If ``name`` is provided, validates it, builds the standard multi-index
+        queries, and returns ``list[MultiSearchResult] | None`` (mirroring
+        ``multi_search``). Otherwise delegates ``queries`` directly and returns
+        ``MultiSearchResults | None``.
+        """
+        if name is not None:
+            validated_name = validate_search_query(name, "name")
+            generated = generate_queries(validated_name)
+            results = await self._meilisearch.recursive_smart_multi_search_async(
+                generated
+            )
+            return results.results if results else None
         return await self._meilisearch.recursive_smart_multi_search_async(queries)
 
     def multi_search(
@@ -1124,8 +1139,7 @@ async def _dispatch_search_async(self, spec: SearchSpec) -> Any | None:
     resource = spec.resource
     if resource not in _SEARCH_MANY_RESOURCES:
         raise ValueError(
-            f"Ressource de recherche inconnue : {resource!r}. "
-            f"Attendu l'une de : {sorted(_SEARCH_MANY_RESOURCES)}"
+            f"Ressource de recherche inconnue : {resource!r}. Attendu l'une de : {sorted(_SEARCH_MANY_RESOURCES)}"
         )
     names = spec._resolve_names()
     method = getattr(self, f"search_multiple_{resource}_async")

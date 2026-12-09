@@ -166,3 +166,7 @@ class FFBBDataClient(_RestFacade, _SearchFacade):
         """Ferme proprement les sessions HTTP synchrones."""
         if self.cached_session and not getattr(self.cached_session, "is_closed", True):
             self.cached_session.close()
+        if hasattr(self.api_ffbb_client, "close"):
+            getattr(self.api_ffbb_client, "close")()
+        if hasattr(self.meilisearch_ffbb_client, "close"):
+            getattr(self.meilisearch_ffbb_client, "close")()

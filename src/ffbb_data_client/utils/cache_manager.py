@@ -94,6 +94,20 @@ class CacheConfig:
         self.compression = compression
         self.transport_retries = transport_retries
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, CacheConfig):
+            return NotImplemented
+        return (
+            self.enabled == other.enabled
+            and self.backend == other.backend
+            and self.expire_after == other.expire_after
+            and self.max_size == other.max_size
+            and self.redis_url == other.redis_url
+            and self.key_prefix == other.key_prefix
+            and self.compression == other.compression
+            and self.transport_retries == other.transport_retries
+        )
+
 
 class CacheManager:
     """
@@ -110,6 +124,11 @@ class CacheManager:
     _instance: CacheManager | None = None
     _lock: threading.Lock = threading.Lock()
     _initialized: bool = False
+    config: CacheConfig
+    metrics: CacheMetrics
+    _client: httpx.Client | None
+    _async_client: httpx.AsyncClient | None
+    _sync_storage: Any
 
     def __new__(cls, config: CacheConfig | None = None) -> CacheManager:
         """
@@ -144,12 +163,23 @@ class CacheManager:
 
         with CacheManager._lock:
             if CacheManager._initialized:
+                if config is None or config == self.config:
+                    return
+                if self._client is not None:
+                    self._client.close()
+                self._client = None
+                self._async_client = None
+                self._sync_storage = None
+                self.config = config
+                if self.config.enabled:
+                    self._initialize_cache()
                 return
 
             self.config = config or CacheConfig()
             self.metrics = CacheMetrics()
-            self._client: httpx.Client | None = None
-            self._async_client: httpx.AsyncClient | None = None
+            self._client = None
+            self._async_client = None
+            self._sync_storage = None
 
             if self.config.enabled:
                 self._initialize_cache()
@@ -188,11 +218,13 @@ class CacheManager:
             storage: Any = hishel.SyncSqliteStorage(
                 connection=sync_conn, default_ttl=self.config.expire_after
             )
+            self._sync_storage = storage
             self._client = hishel.httpx.SyncCacheClient(
                 storage=storage,
                 policy=policy,
                 limits=limits,
                 proxy=proxy,
+                event_hooks={"response": [self._record_response_metrics]},
             )
             # Async version uses its own connection
             async_storage: Any = hishel.AsyncSqliteStorage(
@@ -203,6 +235,7 @@ class CacheManager:
                 policy=policy,
                 limits=limits,
                 proxy=proxy,
+                event_hooks={"response": [self._record_response_metrics_async]},
             )
         elif self.config.backend == "sqlite":
             import os
@@ -220,11 +253,13 @@ class CacheManager:
             storage = hishel.SyncSqliteStorage(
                 database_path=sync_db_path, default_ttl=self.config.expire_after
             )
+            self._sync_storage = storage
             self._client = hishel.httpx.SyncCacheClient(
                 storage=storage,
                 policy=policy,
                 limits=limits,
                 proxy=proxy,
+                event_hooks={"response": [self._record_response_metrics]},
             )
             # Async version uses its own database file
             async_storage = hishel.AsyncSqliteStorage(
@@ -236,9 +271,56 @@ class CacheManager:
                 policy=policy,
                 limits=limits,
                 proxy=proxy,
+                event_hooks={"response": [self._record_response_metrics_async]},
             )
         else:
             raise ValueError(f"Unsupported cache backend: {self.config.backend}")
+
+    def _record_response_metrics(self, response: httpx.Response) -> None:
+        """Record cache hit/miss metrics and enforce max_size eviction."""
+        from_cache = bool(response.extensions.get("hishel_from_cache"))
+        if from_cache:
+            self.metrics.hits += 1
+            return
+        self.metrics.misses += 1
+        if response.status_code in (200, 203, 204, 206, 300, 301, 308):
+            self.metrics.sets += 1
+            if self.config.max_size > 0 and self.metrics.sets % 50 == 0:
+                self._enforce_max_size()
+
+    async def _record_response_metrics_async(self, response: httpx.Response) -> None:
+        """Async httpx response hook delegating to metric recording."""
+        self._record_response_metrics(response)
+
+    def _enforce_max_size(self) -> None:
+        """Prune oldest entries from sync SQLite storage when exceeding max_size."""
+        storage = getattr(self, "_sync_storage", None)
+        if storage is None or self.config.max_size <= 0:
+            return
+        try:
+            conn = getattr(storage, "_connection", None)
+            lock = getattr(storage, "_lock", None)
+            if conn is None:
+                return
+            if lock is not None:
+                with lock:
+                    self._prune_entries(conn)
+            else:
+                self._prune_entries(conn)
+        except Exception:
+            self.metrics.errors += 1
+
+    def _prune_entries(self, conn: Any) -> None:
+        row = conn.execute("SELECT COUNT(*) FROM entries").fetchone()
+        total = int(row[0]) if row else 0
+        excess = total - self.config.max_size
+        if excess > 0:
+            conn.execute(
+                "DELETE FROM entries WHERE id IN (SELECT id FROM entries ORDER BY created_at ASC LIMIT ?)",
+                (excess,),
+            )
+            conn.commit()
+            self.metrics.evictions += excess
 
     def create_cache_key(self, request: httpx.Request, **_kwargs: Any) -> str:
         """
