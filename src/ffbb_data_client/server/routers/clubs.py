@@ -1184,7 +1184,7 @@ async def get_club_matches(
             response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
         matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
         response.headers["Cache-Control"] = (
-            "public, max-age=180, stale-while-revalidate=60"
+            "public, max-age=180, s-maxage=600, stale-while-revalidate=60"
         )
         total_count = len(matches_list)
         paged_matches = (
@@ -1443,7 +1443,7 @@ async def get_club_matches(
                     key=lambda x: (x.get("dateISO", ""), x.get("time", ""))
                 )
                 response.headers["Cache-Control"] = (
-                    "public, max-age=180, stale-while-revalidate=60"
+                    "public, max-age=180, s-maxage=600, stale-while-revalidate=60"
                 )
                 total_count = len(fast_matches)
                 paged_matches = (
@@ -1770,7 +1770,9 @@ async def get_club_matches(
             response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
 
     matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
-    response.headers["Cache-Control"] = "public, max-age=180, stale-while-revalidate=60"
+    response.headers["Cache-Control"] = (
+        "public, max-age=180, s-maxage=600, stale-while-revalidate=60"
+    )
 
     total_count = len(matches_list)
     paged_matches = (
@@ -1802,6 +1804,7 @@ async def get_club_matches(
     response_description="Liste des équipes engagées par championnat",
 )
 async def get_club_teams(
+    response: Response,
     organisme_id: int = PathParam(
         ...,
         ge=1,
@@ -1837,6 +1840,9 @@ async def get_club_teams(
                         ),
                     }
                 )
+            response.headers["Cache-Control"] = (
+                "public, max-age=300, s-maxage=900, stale-while-revalidate=60"
+            )
             return {
                 "organisme_id": organisme_id,
                 "nom": org_hit.get("nom", ""),
@@ -1879,6 +1885,9 @@ async def get_club_teams(
             }
         )
 
+    response.headers["Cache-Control"] = (
+        "public, max-age=300, s-maxage=900, stale-while-revalidate=60"
+    )
     return {
         "organisme_id": organisme_id,
         "nom": getattr(org, "nom", ""),

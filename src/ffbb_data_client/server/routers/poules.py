@@ -67,6 +67,12 @@ async def get_poule(
             poule = None
 
     if poule:
+        if isinstance(poule, dict) and poule.get("degraded"):
+            response.headers["Cache-Control"] = "no-store"
+        else:
+            response.headers["Cache-Control"] = (
+                "public, max-age=300, s-maxage=600, stale-while-revalidate=60"
+            )
         return poule
 
     response.headers["Cache-Control"] = "no-store"
@@ -100,7 +106,7 @@ async def get_poule_classement(
         if poule_hit and poule_hit.get("classements"):
             cls_list = poule_hit.get("classements") or []
             response.headers["Cache-Control"] = (
-                "public, max-age=300, stale-while-revalidate=60"
+                "public, max-age=300, s-maxage=600, stale-while-revalidate=60"
             )
             return {
                 "poule_id": poule_id,
@@ -144,7 +150,9 @@ async def get_poule_classement(
     classement = (
         getattr(poule, "classement", None) or getattr(poule, "classements", []) or []
     )
-    response.headers["Cache-Control"] = "public, max-age=300, stale-while-revalidate=60"
+    response.headers["Cache-Control"] = (
+        "public, max-age=300, s-maxage=600, stale-while-revalidate=60"
+    )
     return {
         "poule_id": poule_id,
         "nom": getattr(poule, "nom", "") or getattr(poule, "libelle", ""),

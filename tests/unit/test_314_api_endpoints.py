@@ -720,6 +720,64 @@ async def test_poule_unavailable_is_flagged_and_not_cached():
 
 
 @pytest.mark.asyncio
+async def test_public_endpoints_cache_control_s_maxage():
+    transport = ASGITransport(app=app)
+    mock_client = MagicMock()
+    mock_org = MagicMock()
+    mock_org.nom = "CLUB TEST"
+    mock_org.logo = None
+    mock_org.engagements = []
+    mock_client.get_organisme_async = AsyncMock(return_value=mock_org)
+
+    fake_poule = {
+        "id": "42",
+        "nom": "Poule A",
+        "rencontres": [],
+        "classements": [{"position": 1, "nom": "CLUB TEST"}],
+    }
+    fake_org_hit = {
+        "id": "9326",
+        "nom": "CLUB TEST",
+        "engagements": [
+            {
+                "id": "1",
+                "numeroEquipe": "1",
+                "idCompetition": {"id": "10", "nom": "NM2"},
+                "idPoule": {"id": "42"},
+            }
+        ],
+    }
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.poule_from_meilisearch",
+            AsyncMock(return_value=fake_poule),
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
+            AsyncMock(return_value=fake_org_hit),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_poule = await ac.get("/api/v1/poule/42")
+            assert r_poule.status_code == 200
+            assert "s-maxage=600" in r_poule.headers["cache-control"]
+
+            r_cls = await ac.get("/api/v1/poule/42/classement")
+            assert r_cls.status_code == 200
+            assert "s-maxage=600" in r_cls.headers["cache-control"]
+
+            r_teams = await ac.get("/api/v1/club/9326/teams")
+            assert r_teams.status_code == 200
+            assert "s-maxage=900" in r_teams.headers["cache-control"]
+
+            r_matches = await ac.get("/api/v1/club/9326/matches?limit=5")
+            assert r_matches.status_code == 200
+            assert "s-maxage=600" in r_matches.headers["cache-control"]
+
+
+@pytest.mark.asyncio
 async def test_asset_proxy_endpoint():
     transport = ASGITransport(app=app)
     mock_client = MagicMock()
