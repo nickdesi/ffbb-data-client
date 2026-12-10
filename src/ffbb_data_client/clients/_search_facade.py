@@ -80,7 +80,11 @@ class _SearchFacade:
         if name is not None:
             validated_name = validate_search_query(name, "name")
             if limit is not None:
-                generated = generate_queries(validated_name, limit=limit)
+                generated = [
+                    q
+                    for q in generate_queries(validated_name, limit=limit)
+                    if not isinstance(q, RssMultiSearchQuery)
+                ]
                 content_limit = min(limit, 10)
                 for q in generated:
                     if isinstance(
@@ -88,7 +92,6 @@ class _SearchFacade:
                         (
                             NewsMultiSearchQuery,
                             YoutubeVideosMultiSearchQuery,
-                            RssMultiSearchQuery,
                             GaleriesMultiSearchQuery,
                         ),
                     ):

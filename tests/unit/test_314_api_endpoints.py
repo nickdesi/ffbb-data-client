@@ -84,6 +84,38 @@ async def test_search_q_alias_limit_and_singleflight_cache():
     assert "s-maxage=300" in r3.headers.get("cache-control", "")
 
 
+@pytest.mark.asyncio
+async def test_multi_search_async_bounded_excludes_rss_and_caps_content():
+    from ffbb_data_client.clients._search_facade import _SearchFacade
+    from ffbb_data_client.models.content_multi_search_query import (
+        GaleriesMultiSearchQuery,
+        NewsMultiSearchQuery,
+        RssMultiSearchQuery,
+        YoutubeVideosMultiSearchQuery,
+    )
+
+    meili = MagicMock()
+    meili.smart_multi_search_async = AsyncMock(return_value=SimpleNamespace(results=[]))
+    facade = _SearchFacade(MagicMock(), meili)
+
+    await facade.multi_search_async(name="Paris", limit=200)
+
+    queries = meili.smart_multi_search_async.call_args.args[0]
+    assert not any(isinstance(q, RssMultiSearchQuery) for q in queries)
+    for q in queries:
+        if isinstance(
+            q,
+            (
+                NewsMultiSearchQuery,
+                YoutubeVideosMultiSearchQuery,
+                GaleriesMultiSearchQuery,
+            ),
+        ):
+            assert q.limit == 10
+        else:
+            assert q.limit == 200
+
+
 def test_club_acronym_index():
     from ffbb_data_client.helpers.club_acronyms import (
         build_acronym_index,
