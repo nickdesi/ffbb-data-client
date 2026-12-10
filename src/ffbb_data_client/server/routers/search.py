@@ -18,7 +18,7 @@ router = APIRouter()
 _SEARCH_CACHE_CONTROL = "public, max-age=120, s-maxage=300, stale-while-revalidate=60"
 _SEARCH_DEFAULT_LIMIT = 200
 _SEARCH_MAX_CONCURRENCY = 8
-_search_cache = LRUCache(maxsize=256, default_ttl=120.0)
+_search_cache = LRUCache(maxsize=64, default_ttl=120.0)
 _search_inflight: dict[tuple[int, str, int], asyncio.Task[Any]] = {}
 _search_semaphores: dict[int, asyncio.Semaphore] = {}
 

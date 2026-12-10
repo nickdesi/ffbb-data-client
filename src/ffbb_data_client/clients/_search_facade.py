@@ -81,6 +81,18 @@ class _SearchFacade:
             validated_name = validate_search_query(name, "name")
             if limit is not None:
                 generated = generate_queries(validated_name, limit=limit)
+                content_limit = min(limit, 10)
+                for q in generated:
+                    if isinstance(
+                        q,
+                        (
+                            NewsMultiSearchQuery,
+                            YoutubeVideosMultiSearchQuery,
+                            RssMultiSearchQuery,
+                            GaleriesMultiSearchQuery,
+                        ),
+                    ):
+                        q.limit = content_limit
                 results = await self._meilisearch.smart_multi_search_async(generated)
             else:
                 generated = generate_queries(validated_name)
