@@ -108,7 +108,7 @@ async def health_ready(response: Response):
             checks["directus"] = "waf_blocked"
 
     try:
-        res = await client.multi_search_async(name="Clermont")
+        res = await client.multi_search_async(name="Clermont", limit=1)
         checks["meilisearch"] = "ok" if res else "empty"
     except Exception as e:
         logger.warning("Erreur check readiness meilisearch: %s", e)

@@ -12,13 +12,133 @@ This module provides sophisticated caching strategies including:
 from __future__ import annotations
 
 import hashlib
+import logging
+import sqlite3
 import threading
+import time
+import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, cast
 
 import hishel
 import hishel.httpx
 import httpx
+from hishel import Entry, EntryMeta
+
+logger = logging.getLogger(__name__)
+_STORAGE_CHUNK_SIZE = 131_072
+
+
+class _ResilientAsyncSqliteStorage(hishel.AsyncSqliteStorage):
+    """AsyncSqliteStorage qui dégrade proprement en cache-miss si SQLite est verrouillé.
+
+    En mode multi-worker (ex. uvicorn --workers 2), deux processus partagent le même
+    fichier SQLite. Un verrou transitoire ne doit jamais faire échouer une requête HTTP
+    en 500 : on augmente busy_timeout à 15s et on bascule en pass-through sur
+    ``sqlite3.OperationalError``.
+    """
+
+    async def _initialize_database(self) -> None:
+        await super()._initialize_database()
+        if self.connection is not None:
+            cursor = await self.connection.cursor()
+            await cursor.execute("PRAGMA busy_timeout=15000")
+            await self.connection.commit()
+
+    async def get_entries(self, key: str) -> list[Entry]:
+        try:
+            return await super().get_entries(key)
+        except sqlite3.OperationalError as exc:
+            logger.warning("Cache SQLite async verrouillé (get_entries): %s", exc)
+            return []
+
+    async def create_entry(
+        self,
+        request: Any,
+        response: Any,
+        key: str,
+        id_: uuid.UUID | None = None,
+    ) -> Entry:
+        try:
+            return await super().create_entry(request, response, key, id_=id_)
+        except sqlite3.OperationalError as exc:
+            logger.warning("Cache SQLite async verrouillé (create_entry): %s", exc)
+            return Entry(
+                id=id_ if id_ is not None else uuid.uuid4(),
+                request=request,
+                response=response,
+                meta=EntryMeta(created_at=time.time()),
+                cache_key=key.encode("utf-8"),
+            )
+
+    async def update_entry(
+        self,
+        id: uuid.UUID,
+        new_entry: Any,
+    ) -> Entry | None:
+        try:
+            return await super().update_entry(id, new_entry)
+        except sqlite3.OperationalError as exc:
+            logger.warning("Cache SQLite async verrouillé (update_entry): %s", exc)
+            return None
+
+    async def remove_entry(self, id: uuid.UUID) -> None:
+        try:
+            await super().remove_entry(id)
+        except sqlite3.OperationalError as exc:
+            logger.warning("Cache SQLite async verrouillé (remove_entry): %s", exc)
+
+    async def _save_stream(
+        self,
+        stream: AsyncIterator[bytes],
+        entry_id: bytes,
+    ) -> AsyncIterator[bytes]:
+        chunk_number = 0
+        buffer = bytearray()
+        persist = True
+
+        async def write_chunk(data: bytes) -> None:
+            nonlocal chunk_number, persist
+            if not persist:
+                return
+            try:
+                connection = await self._ensure_connection()
+                cursor = await connection.cursor()
+                await cursor.execute(
+                    "INSERT INTO streams (entry_id, chunk_number, chunk_data) VALUES (?, ?, ?)",
+                    (entry_id, chunk_number, data),
+                )
+                await connection.commit()
+                chunk_number += 1
+            except sqlite3.OperationalError as exc:
+                logger.warning("Cache SQLite async verrouillé (_save_stream): %s", exc)
+                persist = False
+
+        async for chunk in stream:
+            if persist:
+                buffer += chunk
+                while len(buffer) >= _STORAGE_CHUNK_SIZE and persist:
+                    await write_chunk(bytes(buffer[:_STORAGE_CHUNK_SIZE]))
+                    del buffer[:_STORAGE_CHUNK_SIZE]
+            yield chunk
+
+        if persist and buffer:
+            await write_chunk(bytes(buffer))
+
+        if persist:
+            try:
+                connection = await self._ensure_connection()
+                cursor = await connection.cursor()
+                await cursor.execute(
+                    "INSERT INTO streams (entry_id, chunk_number, chunk_data) VALUES (?, ?, ?)",
+                    (entry_id, self._COMPLETE_CHUNK_NUMBER, b""),
+                )
+                await connection.commit()
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "Cache SQLite async verrouillé (_save_stream end): %s", exc
+                )
 
 
 @dataclass
@@ -261,8 +381,8 @@ class CacheManager:
                 proxy=proxy,
                 event_hooks={"response": [self._record_response_metrics]},
             )
-            # Async version uses its own database file
-            async_storage = hishel.AsyncSqliteStorage(
+            # Async version uses its own database file with lock-safe degradation
+            async_storage = _ResilientAsyncSqliteStorage(
                 database_path=async_db_path,
                 default_ttl=self.config.expire_after,
             )

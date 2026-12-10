@@ -89,6 +89,39 @@ class Test018CacheManager(unittest.TestCase):
         self.assertIsNotNone(manager.get_session())
         self.assertEqual(manager.config.backend, "sqlite")
 
+    def test_resilient_async_sqlite_storage_degrades_on_lock(self):
+        """SQLite lock errors must degrade to cache miss instead of crashing requests."""
+        import asyncio
+        import sqlite3
+
+        from ffbb_data_client.utils.cache_manager import _ResilientAsyncSqliteStorage
+
+        async def _run():
+            storage = _ResilientAsyncSqliteStorage(database_path=":memory:")
+
+            async def _locked(*_args, **_kwargs):
+                raise sqlite3.OperationalError("database is locked")
+
+            with patch.object(storage, "_ensure_connection", side_effect=_locked):
+                entries = await storage.get_entries("k1")
+                assert entries == []
+
+                fake_req = MagicMock()
+                fake_resp = MagicMock()
+                entry = await storage.create_entry(fake_req, fake_resp, "k1")
+                assert entry.response is fake_resp
+
+                async def _src():
+                    yield b"hello "
+                    yield b"world"
+
+                chunks = [
+                    chunk async for chunk in storage._save_stream(_src(), b"entry-1")
+                ]
+                assert b"".join(chunks) == b"hello world"
+
+        asyncio.run(_run())
+
     def test_cache_manager_initialization_disabled(self):
         """Test cache manager with caching disabled."""
         config = CacheConfig(enabled=False)

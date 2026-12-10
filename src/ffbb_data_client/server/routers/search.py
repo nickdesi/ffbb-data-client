@@ -6,14 +6,32 @@ import asyncio
 import re
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from ...helpers.club_acronyms import resolve_club_acronym as _resolve_club_acronym
 from ...models.organismes_hit import OrganismesHit
-from ..cache import _internal_error
+from ..cache import LRUCache, _internal_error
 from ..compat import api_attr
 
 router = APIRouter()
+
+_SEARCH_CACHE_CONTROL = "public, max-age=120, s-maxage=300, stale-while-revalidate=60"
+_SEARCH_DEFAULT_LIMIT = 200
+_SEARCH_MAX_CONCURRENCY = 8
+_search_cache = LRUCache(maxsize=256, default_ttl=120.0)
+_search_inflight: dict[tuple[int, str, int], asyncio.Task[Any]] = {}
+_search_semaphores: dict[int, asyncio.Semaphore] = {}
+
+
+def _get_search_semaphore() -> asyncio.Semaphore:
+    loop_id = id(asyncio.get_running_loop())
+    sem = _search_semaphores.get(loop_id)
+    if sem is None:
+        if len(_search_semaphores) > 8:
+            _search_semaphores.clear()
+        sem = asyncio.Semaphore(_SEARCH_MAX_CONCURRENCY)
+        _search_semaphores[loop_id] = sem
+    return sem
 
 
 def get_client() -> Any:
@@ -70,8 +88,9 @@ def _merge_acronym_hits(results: Any, acronym_hits: list[dict], term: str) -> An
     response_description="Résultats multi-index Meilisearch groupés par typologie",
 )
 async def search_ffbb(
-    query: str = Query(
-        ...,
+    response: Response,
+    query: str | None = Query(
+        None,
         title="Terme de recherche",
         description="Nom d'un club, d'une compétition, ville, salle ou tournoi",
         min_length=2,
@@ -82,6 +101,12 @@ async def search_ffbb(
         include_in_schema=False,
         description="Alias court optionnel pour compatibilité ?q=",
     ),
+    limit: int = Query(
+        _SEARCH_DEFAULT_LIMIT,
+        ge=1,
+        le=_SEARCH_DEFAULT_LIMIT,
+        description="Nombre maximal de résultats par index Meilisearch (défaut 200, max 200)",
+    ),
 ):
     """Recherche universelle rapide multi-index optimisée par Meilisearch."""
     search_term = (query or q or "").strip()
@@ -90,13 +115,47 @@ async def search_ffbb(
             status_code=400,
             detail="Le terme de recherche doit comporter au moins 2 caractères.",
         )
+
+    cache_key = (search_term.casefold(), limit)
+    cached = _search_cache.get(cache_key)
+    if cached is not None:
+        response.headers["Cache-Control"] = _SEARCH_CACHE_CONTROL
+        return cached
+
     client = get_client()
     resolve_fn = api_attr("resolve_club_acronym", _resolve_club_acronym)
+    inflight_key = (id(asyncio.get_running_loop()), search_term.casefold(), limit)
+    existing = _search_inflight.get(inflight_key)
+    if existing is not None and not existing.done():
+        try:
+            merged = await existing
+        except Exception as e:
+            raise _internal_error("Erreur de recherche", e) from e
+        response.headers["Cache-Control"] = _SEARCH_CACHE_CONTROL
+        return merged
+
+    sem = _get_search_semaphore()
+
+    async def _run_search() -> Any:
+        async with sem:
+            results, acronym_hits = await asyncio.gather(
+                client.multi_search_async(name=search_term, limit=limit),
+                resolve_fn(search_term),
+            )
+            merged_res = _merge_acronym_hits(results, acronym_hits, search_term)
+            if merged_res is not None:
+                _search_cache.set(cache_key, merged_res)
+            return merged_res
+
+    task = asyncio.create_task(_run_search())
+    _search_inflight[inflight_key] = task
     try:
-        results, acronym_hits = await asyncio.gather(
-            client.multi_search_async(name=search_term),
-            resolve_fn(search_term),
-        )
+        merged = await task
     except Exception as e:
         raise _internal_error("Erreur de recherche", e) from e
-    return _merge_acronym_hits(results, acronym_hits, search_term)
+    finally:
+        if _search_inflight.get(inflight_key) is task:
+            _search_inflight.pop(inflight_key, None)
+
+    response.headers["Cache-Control"] = _SEARCH_CACHE_CONTROL
+    return merged

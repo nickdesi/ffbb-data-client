@@ -67,20 +67,26 @@ class _SearchFacade:
         queries: Sequence[MultiSearchQuery] | None = None,
         *,
         name: str | None = None,
+        limit: int | None = None,
     ) -> Any:
         """Performs a smart multi-search asynchronously.
 
         If ``name`` is provided, validates it, builds the standard multi-index
         queries, and returns ``list[MultiSearchResult] | None`` (mirroring
-        ``multi_search``). Otherwise delegates ``queries`` directly and returns
-        ``MultiSearchResults | None``.
+        ``multi_search``). When ``limit`` is set, executes a single bounded
+        ``smart_multi_search_async`` without recursive pagination. Otherwise
+        delegates ``queries`` directly and returns ``MultiSearchResults | None``.
         """
         if name is not None:
             validated_name = validate_search_query(name, "name")
-            generated = generate_queries(validated_name)
-            results = await self._meilisearch.recursive_smart_multi_search_async(
-                generated
-            )
+            if limit is not None:
+                generated = generate_queries(validated_name, limit=limit)
+                results = await self._meilisearch.smart_multi_search_async(generated)
+            else:
+                generated = generate_queries(validated_name)
+                results = await self._meilisearch.recursive_smart_multi_search_async(
+                    generated
+                )
             return results.results if results else None
         return await self._meilisearch.recursive_smart_multi_search_async(queries)
 

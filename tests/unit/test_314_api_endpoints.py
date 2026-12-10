@@ -12,6 +12,9 @@ from ffbb_data_client.api import app
 
 @pytest.mark.asyncio
 async def test_search_merges_club_acronym_hits():
+    from ffbb_data_client.server.routers import search as search_router
+
+    search_router._search_cache._cache.clear()
     transport = ASGITransport(app=app)
     mock_client = MagicMock()
     mock_client.multi_search_async = AsyncMock(
@@ -36,8 +39,49 @@ async def test_search_merges_club_acronym_hits():
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             r = await ac.get("/api/v1/search?query=jav")
     assert r.status_code == 200
-    mock_client.multi_search_async.assert_called_with(name="jav")
+    assert "s-maxage=300" in r.headers.get("cache-control", "")
+    mock_client.multi_search_async.assert_called_with(name="jav", limit=200)
     assert [h["id"] for h in r.json()[0]["hits"]] == ["2", "9220", "1"]
+
+
+@pytest.mark.asyncio
+async def test_search_q_alias_limit_and_singleflight_cache():
+    import asyncio
+
+    from ffbb_data_client.server.routers import search as search_router
+
+    search_router._search_cache._cache.clear()
+    transport = ASGITransport(app=app)
+    call_count = 0
+
+    async def _slow_search(*, name: str, limit: int = 200):
+        nonlocal call_count
+        call_count += 1
+        await asyncio.sleep(0.02)
+        return [
+            {"index_uid": "ffbbserver_organismes", "hits": [{"id": "1", "nom": name}]}
+        ]
+
+    mock_client = MagicMock()
+    mock_client.multi_search_async = AsyncMock(side_effect=_slow_search)
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch("ffbb_data_client.api.resolve_club_acronym", AsyncMock(return_value=[])),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r1, r2 = await asyncio.gather(
+                ac.get("/api/v1/search?q=Gerzat&limit=50"),
+                ac.get("/api/v1/search?q=gerzat&limit=50"),
+            )
+            r3 = await ac.get("/api/v1/search?query=Gerzat&limit=50")
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r3.status_code == 200
+    assert call_count == 1
+    mock_client.multi_search_async.assert_called_with(name="Gerzat", limit=50)
+    assert "s-maxage=300" in r3.headers.get("cache-control", "")
 
 
 def test_club_acronym_index():

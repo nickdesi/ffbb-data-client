@@ -20,6 +20,7 @@ _PAGE_SIZE_CAP = 1000
 # Nombre maximal de sous-requêtes par appel multi_search (reste sous la limite
 # par défaut de Meilisearch) et borne la concurrence globale.
 _BATCH_SIZE = 10
+_MAX_CONCURRENT_BATCHES = 4
 
 
 def _apply_query_filters(
@@ -218,10 +219,15 @@ class MeilisearchClientExtension(MeilisearchClient):
             return result
 
         batches = [jobs[s : s + _BATCH_SIZE] for s in range(0, len(jobs), _BATCH_SIZE)]
-        # asyncio.gather exécute tous les lots en parallèle (bound par _BATCH_SIZE).
-        gathered = await asyncio.gather(
-            *(self._fetch_batch_async(batch, cached_session) for batch in batches)
-        )
+        sem = asyncio.Semaphore(_MAX_CONCURRENT_BATCHES)
+
+        async def _bounded_fetch(
+            batch: list[tuple[int, int, MultiSearchQuery]],
+        ) -> list[tuple[int, int, MultiSearchResults | None]]:
+            async with sem:
+                return await self._fetch_batch_async(batch, cached_session)
+
+        gathered = await asyncio.gather(*(_bounded_fetch(batch) for batch in batches))
         pages = [page for batch_pages in gathered for page in batch_pages]
 
         pages.sort(key=lambda x: (x[0], x[1]))
