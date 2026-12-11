@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.55] - 2026-12-11
+
+### Changed
+- **Cache CDN de l’API REST** : TTL adapté aux créneaux de match en heure de Paris, cache de 6 h pour les fiches et listes d’équipes, et de 5 min pour les poules et classements signalés comme dégradés.
+- **Recherche REST** : `q` est accepté en plus de `query` ; la recherche est bornée, mise en cache et ne renvoie plus l’index RSS. La recherche SDK historique sans limite conserve son comportement.
+
+### Fixed
+- **Cache HTTP asynchrone** : les verrous SQLite ne font plus remonter une erreur HTTP 500 depuis le cache ; la surcharge Hishel respecte la signature de la classe de base.
+
+## [2.4.54] - 2026-12-09
+
+### Changed
+- **Documentation** : réorganisation du README autour de l’API publique du SDK.
+
 ## [2.4.53] - 2026-12-04
 
 ### Changed

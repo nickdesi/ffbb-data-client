@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -75,10 +75,10 @@ class _ResilientAsyncSqliteStorage(hishel.AsyncSqliteStorage):
     async def update_entry(
         self,
         id: uuid.UUID,
-        new_entry: Any,
+        new_pair: Entry | Callable[[Entry], Entry],
     ) -> Entry | None:
         try:
-            return await super().update_entry(id, new_entry)
+            return await super().update_entry(id, new_pair)
         except sqlite3.OperationalError as exc:
             logger.warning("Cache SQLite async verrouillé (update_entry): %s", exc)
             return None
