@@ -325,8 +325,6 @@ class CacheManager:
         proxy: str | None = get_configured_egress_proxy()
 
         if self.config.backend == "memory":
-            import sqlite3
-
             import anysqlite
 
             # Use separate in-memory SQLite connections for sync and async:
