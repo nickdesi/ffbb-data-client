@@ -38,11 +38,13 @@ from ...helpers.scorenco_fallback import (
 )
 from ...utils.secure_logging import get_secure_logger
 from ..cache import (
+    TEAMS_CACHE_CONTROL,
     _internal_error,
     _logo_cache,
     _salle_cache,
     get_cached_organisme,
     get_cached_organisme_async,
+    match_aware_cache_control,
 )
 from ..compat import api_attr
 from ..pipeline import DataSourcePipeline
@@ -1183,9 +1185,7 @@ async def get_club_matches(
         elif matches_list:
             response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
         matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
-        response.headers["Cache-Control"] = (
-            "public, max-age=180, s-maxage=600, stale-while-revalidate=60"
-        )
+        response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
         total_count = len(matches_list)
         paged_matches = (
             matches_list[offset : offset + limit]
@@ -1442,9 +1442,7 @@ async def get_club_matches(
                 fast_matches.sort(
                     key=lambda x: (x.get("dateISO", ""), x.get("time", ""))
                 )
-                response.headers["Cache-Control"] = (
-                    "public, max-age=180, s-maxage=600, stale-while-revalidate=60"
-                )
+                response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
                 total_count = len(fast_matches)
                 paged_matches = (
                     fast_matches[offset : offset + limit]
@@ -1770,9 +1768,7 @@ async def get_club_matches(
             response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
 
     matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
-    response.headers["Cache-Control"] = (
-        "public, max-age=180, s-maxage=600, stale-while-revalidate=60"
-    )
+    response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
 
     total_count = len(matches_list)
     paged_matches = (
@@ -1840,9 +1836,7 @@ async def get_club_teams(
                         ),
                     }
                 )
-            response.headers["Cache-Control"] = (
-                "public, max-age=300, s-maxage=900, stale-while-revalidate=60"
-            )
+            response.headers["Cache-Control"] = TEAMS_CACHE_CONTROL
             return {
                 "organisme_id": organisme_id,
                 "nom": org_hit.get("nom", ""),
@@ -1885,9 +1879,7 @@ async def get_club_teams(
             }
         )
 
-    response.headers["Cache-Control"] = (
-        "public, max-age=300, s-maxage=900, stale-while-revalidate=60"
-    )
+    response.headers["Cache-Control"] = TEAMS_CACHE_CONTROL
     return {
         "organisme_id": organisme_id,
         "nom": getattr(org, "nom", ""),

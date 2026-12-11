@@ -6,13 +6,53 @@ import asyncio
 import threading
 import time
 from collections import OrderedDict
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
 from ..utils.secure_logging import get_request_id, get_secure_logger
 
 logger = get_secure_logger("ffbb_data_client.api")
+
+_PARIS_TZ = ZoneInfo("Europe/Paris")
+# Matchs du vendredi (4) au dimanche (6), 08:00 → 23:30, + 30 min de saisie des scores.
+_MATCH_DAYS = frozenset({4, 5, 6})
+_MATCH_START_HOUR = 8
+_QUIET_MAX_S_MAXAGE = 6 * 3600
+_QUIET_MIN_S_MAXAGE = 60
+TEAMS_CACHE_CONTROL = (
+    "public, max-age=3600, s-maxage=21600, stale-while-revalidate=3600"
+)
+
+
+def _next_match_window_start(now: datetime) -> datetime:
+    day = now.replace(hour=_MATCH_START_HOUR, minute=0, second=0, microsecond=0)
+    if day <= now:
+        day += timedelta(days=1)
+    while day.weekday() not in _MATCH_DAYS:
+        day += timedelta(days=1)
+    return day
+
+
+def match_aware_cache_control(
+    live_max_age: int, live_s_maxage: int, now: datetime | None = None
+) -> str:
+    """Cache court pendant les créneaux de match, long hors créneau.
+
+    Hors créneau, le cache CDN expire au plus tard à l'ouverture du prochain créneau.
+    """
+    now = (now or datetime.now(_PARIS_TZ)).astimezone(_PARIS_TZ)
+    if now.weekday() in _MATCH_DAYS and now.hour >= _MATCH_START_HOUR:
+        return (
+            f"public, max-age={live_max_age}, s-maxage={live_s_maxage}, "
+            "stale-while-revalidate=60"
+        )
+    until_window = int((_next_match_window_start(now) - now).total_seconds())
+    s_maxage = max(_QUIET_MIN_S_MAXAGE, min(until_window, _QUIET_MAX_S_MAXAGE))
+    max_age = min(900, s_maxage)
+    return f"public, max-age={max_age}, s-maxage={s_maxage}, stale-while-revalidate=600"
 
 
 def _internal_error(context: str, exc: Exception) -> HTTPException:

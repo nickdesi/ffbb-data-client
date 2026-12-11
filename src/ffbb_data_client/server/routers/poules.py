@@ -11,7 +11,7 @@ from fastapi import Path as PathParam
 
 from ...models.query_fields_manager import QueryFieldsManager
 from ...utils.secure_logging import get_secure_logger
-from ..cache import _internal_error
+from ..cache import _internal_error, match_aware_cache_control
 from ..compat import api_attr
 from ..pipeline import DataSourcePipeline
 
@@ -70,9 +70,7 @@ async def get_poule(
         if isinstance(poule, dict) and poule.get("degraded"):
             response.headers["Cache-Control"] = "no-store"
         else:
-            response.headers["Cache-Control"] = (
-                "public, max-age=300, s-maxage=600, stale-while-revalidate=60"
-            )
+            response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
         return poule
 
     response.headers["Cache-Control"] = "no-store"
@@ -105,9 +103,7 @@ async def get_poule_classement(
         poule_hit = await poule_from_meilisearch(poule_id)
         if poule_hit and poule_hit.get("classements"):
             cls_list = poule_hit.get("classements") or []
-            response.headers["Cache-Control"] = (
-                "public, max-age=300, s-maxage=600, stale-while-revalidate=60"
-            )
+            response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
             return {
                 "poule_id": poule_id,
                 "nom": poule_hit.get("nom", f"Poule {poule_id}"),
@@ -150,9 +146,7 @@ async def get_poule_classement(
     classement = (
         getattr(poule, "classement", None) or getattr(poule, "classements", []) or []
     )
-    response.headers["Cache-Control"] = (
-        "public, max-age=300, s-maxage=600, stale-while-revalidate=60"
-    )
+    response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
     return {
         "poule_id": poule_id,
         "nom": getattr(poule, "nom", "") or getattr(poule, "libelle", ""),

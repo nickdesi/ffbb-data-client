@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 from fastapi import Path as PathParam
 
+from ..cache import match_aware_cache_control
 from ..compat import api_attr
 from ..pipeline import DataSourcePipeline
 
@@ -50,7 +51,7 @@ async def get_rencontre_detail(
         directus_fn=lambda: client.get_rencontre_async(rencontre_id),
         not_found_detail=f"Rencontre {rencontre_id} introuvable.",
         error_context="Erreur interne lors de la récupération de la rencontre",
-        cache_control="public, max-age=180, stale-while-revalidate=60",
+        cache_control=match_aware_cache_control(180, 600),
         data_source_header="meilisearch-rencontre",
         response=response,
     )

@@ -3,11 +3,15 @@
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from ffbb_data_client.api import app
+from ffbb_data_client.server.cache import match_aware_cache_control
+
+_PARIS = ZoneInfo("Europe/Paris")
 
 
 @pytest.mark.asyncio
@@ -824,6 +828,7 @@ async def test_public_endpoints_cache_control_s_maxage():
         ],
     }
 
+    saturday_afternoon = datetime(2026, 12, 12, 15, 0, tzinfo=_PARIS)
     with (
         patch("ffbb_data_client.api.get_client", return_value=mock_client),
         patch(
@@ -834,7 +839,9 @@ async def test_public_endpoints_cache_control_s_maxage():
             "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
             AsyncMock(return_value=fake_org_hit),
         ),
+        patch("ffbb_data_client.server.cache.datetime") as mock_dt,
     ):
+        mock_dt.now.return_value = saturday_afternoon
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             r_poule = await ac.get("/api/v1/poule/42")
             assert r_poule.status_code == 200
@@ -846,11 +853,31 @@ async def test_public_endpoints_cache_control_s_maxage():
 
             r_teams = await ac.get("/api/v1/club/9326/teams")
             assert r_teams.status_code == 200
-            assert "s-maxage=900" in r_teams.headers["cache-control"]
+            assert "s-maxage=21600" in r_teams.headers["cache-control"]
 
             r_matches = await ac.get("/api/v1/club/9326/matches?limit=5")
             assert r_matches.status_code == 200
             assert "s-maxage=600" in r_matches.headers["cache-control"]
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        # Samedi 15h : créneau de match → cache court.
+        (datetime(2026, 12, 12, 15, 0), "max-age=180, s-maxage=600,"),
+        # Dimanche 23h45 : saisie des scores après 23h30 → encore court.
+        (datetime(2026, 12, 13, 23, 45), "s-maxage=600,"),
+        # Mardi 10h : plafond 6h.
+        (datetime(2026, 12, 8, 10, 0), "max-age=900, s-maxage=21600,"),
+        # Vendredi 06h : expire pile à l'ouverture de 08h.
+        (datetime(2026, 12, 11, 6, 0), "max-age=900, s-maxage=7200,"),
+        # Samedi 07h59 : plancher 60 s.
+        (datetime(2026, 12, 12, 7, 59, 30), "max-age=60, s-maxage=60,"),
+    ],
+)
+def test_match_aware_cache_control_follows_match_window(now, expected):
+    header = match_aware_cache_control(180, 600, now.replace(tzinfo=_PARIS))
+    assert expected in header
 
 
 @pytest.mark.asyncio
