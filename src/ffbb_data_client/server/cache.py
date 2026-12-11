@@ -17,9 +17,9 @@ from ..utils.secure_logging import get_request_id, get_secure_logger
 logger = get_secure_logger("ffbb_data_client.api")
 
 _PARIS_TZ = ZoneInfo("Europe/Paris")
-# Matchs du vendredi (4) au dimanche (6), 08:00 → 23:30, + 30 min de saisie des scores.
-_MATCH_DAYS = frozenset({4, 5, 6})
-_MATCH_START_HOUR = 8
+# Heure d'ouverture du créneau de match par jour (vendredi=4 → dimanche=6) ;
+# fin à minuit : 23:30 au plus tard + 30 min de saisie des scores.
+_MATCH_START_HOURS = {4: 19, 5: 8, 6: 8}
 _QUIET_MAX_S_MAXAGE = 6 * 3600
 _QUIET_MIN_S_MAXAGE = 60
 TEAMS_CACHE_CONTROL = (
@@ -28,12 +28,13 @@ TEAMS_CACHE_CONTROL = (
 
 
 def _next_match_window_start(now: datetime) -> datetime:
-    day = now.replace(hour=_MATCH_START_HOUR, minute=0, second=0, microsecond=0)
-    if day <= now:
-        day += timedelta(days=1)
-    while day.weekday() not in _MATCH_DAYS:
-        day += timedelta(days=1)
-    return day
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    for offset in range(8):
+        day = midnight + timedelta(days=offset)
+        hour = _MATCH_START_HOURS.get(day.weekday())
+        if hour is not None and day.replace(hour=hour) > now:
+            return day.replace(hour=hour)
+    raise AssertionError("unreachable: weekly match window")
 
 
 def match_aware_cache_control(
@@ -44,7 +45,8 @@ def match_aware_cache_control(
     Hors créneau, le cache CDN expire au plus tard à l'ouverture du prochain créneau.
     """
     now = (now or datetime.now(_PARIS_TZ)).astimezone(_PARIS_TZ)
-    if now.weekday() in _MATCH_DAYS and now.hour >= _MATCH_START_HOUR:
+    start_hour = _MATCH_START_HOURS.get(now.weekday())
+    if start_hour is not None and now.hour >= start_hour:
         return (
             f"public, max-age={live_max_age}, s-maxage={live_s_maxage}, "
             "stale-while-revalidate=60"

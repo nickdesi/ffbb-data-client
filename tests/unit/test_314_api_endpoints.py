@@ -869,8 +869,12 @@ async def test_public_endpoints_cache_control_s_maxage():
         (datetime(2026, 12, 13, 23, 45), "s-maxage=600,"),
         # Mardi 10h : plafond 6h.
         (datetime(2026, 12, 8, 10, 0), "max-age=900, s-maxage=21600,"),
-        # Vendredi 06h : expire pile à l'ouverture de 08h.
-        (datetime(2026, 12, 11, 6, 0), "max-age=900, s-maxage=7200,"),
+        # Vendredi 10h : hors créneau (ouverture à 19h) → plafond 6h.
+        (datetime(2026, 12, 11, 10, 0), "max-age=900, s-maxage=21600,"),
+        # Vendredi 16h : expire pile à l'ouverture de 19h.
+        (datetime(2026, 12, 11, 16, 0), "max-age=900, s-maxage=10800,"),
+        # Vendredi 19h : ouverture du créneau.
+        (datetime(2026, 12, 11, 19, 0), "s-maxage=600,"),
         # Samedi 07h59 : plancher 60 s.
         (datetime(2026, 12, 12, 7, 59, 30), "max-age=60, s-maxage=60,"),
     ],
