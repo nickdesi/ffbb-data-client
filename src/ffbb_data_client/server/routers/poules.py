@@ -11,7 +11,12 @@ from fastapi import Path as PathParam
 
 from ...models.query_fields_manager import QueryFieldsManager
 from ...utils.secure_logging import get_secure_logger
-from ..cache import _internal_error, match_aware_cache_control
+from ..cache import (
+    DEGRADED_CACHE_CONTROL,
+    STATIC_ENTITY_CACHE_CONTROL,
+    _internal_error,
+    match_aware_cache_control,
+)
 from ..compat import api_attr
 from ..pipeline import DataSourcePipeline
 
@@ -68,12 +73,12 @@ async def get_poule(
 
     if poule:
         if isinstance(poule, dict) and poule.get("degraded"):
-            response.headers["Cache-Control"] = "no-store"
+            response.headers["Cache-Control"] = DEGRADED_CACHE_CONTROL
         else:
             response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
         return poule
 
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = DEGRADED_CACHE_CONTROL
     return {
         "id": str(poule_id),
         "nom": f"Poule {poule_id}",
@@ -135,7 +140,7 @@ async def get_poule_classement(
             poule = None
 
     if not poule:
-        response.headers["Cache-Control"] = "no-store"
+        response.headers["Cache-Control"] = DEGRADED_CACHE_CONTROL
         return {
             "poule_id": poule_id,
             "nom": f"Poule {poule_id}",
@@ -163,6 +168,7 @@ async def get_poule_classement(
     response_description="Informations sur la compétition et composition des poules",
 )
 async def get_competition_detail(
+    response: Response,
     competition_id: int = PathParam(
         ...,
         ge=1,
@@ -180,6 +186,8 @@ async def get_competition_detail(
         directus_fn=lambda: client.get_competition_async(competition_id),
         not_found_detail=f"Compétition {competition_id} introuvable.",
         error_context="Erreur interne lors de la récupération de la compétition",
+        cache_control=STATIC_ENTITY_CACHE_CONTROL,
+        response=response,
     )
 
 

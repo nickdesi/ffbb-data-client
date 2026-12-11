@@ -6,7 +6,7 @@ import asyncio
 import threading
 import time
 from collections import OrderedDict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -22,9 +22,11 @@ _PARIS_TZ = ZoneInfo("Europe/Paris")
 _MATCH_START_HOURS = {4: 19, 5: 8, 6: 8}
 _QUIET_MAX_S_MAXAGE = 6 * 3600
 _QUIET_MIN_S_MAXAGE = 60
-TEAMS_CACHE_CONTROL = (
+STATIC_ENTITY_CACHE_CONTROL = (
     "public, max-age=3600, s-maxage=21600, stale-while-revalidate=3600"
 )
+TEAMS_CACHE_CONTROL = STATIC_ENTITY_CACHE_CONTROL
+DEGRADED_CACHE_CONTROL = "public, max-age=60, s-maxage=300"
 
 
 def _next_match_window_start(now: datetime) -> datetime:
@@ -51,10 +53,19 @@ def match_aware_cache_control(
             f"public, max-age={live_max_age}, s-maxage={live_s_maxage}, "
             "stale-while-revalidate=60"
         )
-    until_window = int((_next_match_window_start(now) - now).total_seconds())
+    next_start = _next_match_window_start(now)
+    until_window = int(
+        (
+            next_start.astimezone(timezone.utc) - now.astimezone(timezone.utc)
+        ).total_seconds()
+    )
     s_maxage = max(_QUIET_MIN_S_MAXAGE, min(until_window, _QUIET_MAX_S_MAXAGE))
     max_age = min(900, s_maxage)
-    return f"public, max-age={max_age}, s-maxage={s_maxage}, stale-while-revalidate=600"
+    swr = max(0, min(600, until_window - s_maxage))
+    header = f"public, max-age={max_age}, s-maxage={s_maxage}"
+    if swr > 0:
+        header += f", stale-while-revalidate={swr}"
+    return header
 
 
 def _internal_error(context: str, exc: Exception) -> HTTPException:

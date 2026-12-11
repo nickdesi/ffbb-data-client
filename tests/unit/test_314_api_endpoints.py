@@ -779,7 +779,7 @@ async def test_poule_cold_lookup_resolves_hours_and_salle():
 
 
 @pytest.mark.asyncio
-async def test_poule_unavailable_is_flagged_and_not_cached():
+async def test_poule_unavailable_is_flagged_and_short_cached():
     transport = ASGITransport(app=app)
     mock_client = MagicMock()
     mock_client.get_poule_async = AsyncMock(side_effect=RuntimeError("blocked"))
@@ -796,7 +796,7 @@ async def test_poule_unavailable_is_flagged_and_not_cached():
                 r = await ac.get(path)
                 assert r.status_code == 200
                 assert r.json()["degraded"] is True
-                assert r.headers["cache-control"] == "no-store"
+                assert r.headers["cache-control"] == "public, max-age=60, s-maxage=300"
 
 
 @pytest.mark.asyncio
@@ -829,6 +829,9 @@ async def test_public_endpoints_cache_control_s_maxage():
     }
 
     saturday_afternoon = datetime(2026, 12, 12, 15, 0, tzinfo=_PARIS)
+    mock_client.get_competition_async = AsyncMock(
+        return_value={"id": "10", "nom": "NM2"}
+    )
     with (
         patch("ffbb_data_client.api.get_client", return_value=mock_client),
         patch(
@@ -838,6 +841,10 @@ async def test_public_endpoints_cache_control_s_maxage():
         patch(
             "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
             AsyncMock(return_value=fake_org_hit),
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.competition_from_meilisearch",
+            AsyncMock(return_value={"id": "10", "nom": "NM2"}),
         ),
         patch("ffbb_data_client.server.cache.datetime") as mock_dt,
     ):
@@ -855,6 +862,14 @@ async def test_public_endpoints_cache_control_s_maxage():
             assert r_teams.status_code == 200
             assert "s-maxage=21600" in r_teams.headers["cache-control"]
 
+            r_club = await ac.get("/api/v1/club/9326")
+            assert r_club.status_code == 200
+            assert "s-maxage=21600" in r_club.headers["cache-control"]
+
+            r_comp = await ac.get("/api/v1/competition/10")
+            assert r_comp.status_code == 200
+            assert "s-maxage=21600" in r_comp.headers["cache-control"]
+
             r_matches = await ac.get("/api/v1/club/9326/matches?limit=5")
             assert r_matches.status_code == 200
             assert "s-maxage=600" in r_matches.headers["cache-control"]
@@ -864,24 +879,46 @@ async def test_public_endpoints_cache_control_s_maxage():
     ("now", "expected"),
     [
         # Samedi 15h : créneau de match → cache court.
-        (datetime(2026, 12, 12, 15, 0), "max-age=180, s-maxage=600,"),
+        (
+            datetime(2026, 12, 12, 15, 0),
+            "public, max-age=180, s-maxage=600, stale-while-revalidate=60",
+        ),
         # Dimanche 23h45 : saisie des scores après 23h30 → encore court.
-        (datetime(2026, 12, 13, 23, 45), "s-maxage=600,"),
-        # Mardi 10h : plafond 6h.
-        (datetime(2026, 12, 8, 10, 0), "max-age=900, s-maxage=21600,"),
-        # Vendredi 10h : hors créneau (ouverture à 19h) → plafond 6h.
-        (datetime(2026, 12, 11, 10, 0), "max-age=900, s-maxage=21600,"),
-        # Vendredi 16h : expire pile à l'ouverture de 19h.
-        (datetime(2026, 12, 11, 16, 0), "max-age=900, s-maxage=10800,"),
+        (
+            datetime(2026, 12, 13, 23, 45),
+            "public, max-age=180, s-maxage=600, stale-while-revalidate=60",
+        ),
+        # Mardi 10h : plafond 6h + swr 600.
+        (
+            datetime(2026, 12, 8, 10, 0),
+            "public, max-age=900, s-maxage=21600, stale-while-revalidate=600",
+        ),
+        # Vendredi 10h : hors créneau (ouverture à 19h) → plafond 6h + swr 600.
+        (
+            datetime(2026, 12, 11, 10, 0),
+            "public, max-age=900, s-maxage=21600, stale-while-revalidate=600",
+        ),
+        # Vendredi 12h55 : plafond 6h (18h55), swr borné à 300 s pour ne pas dépasser 19h.
+        (
+            datetime(2026, 12, 11, 12, 55),
+            "public, max-age=900, s-maxage=21600, stale-while-revalidate=300",
+        ),
+        # Vendredi 16h : expire pile à l'ouverture de 19h, sans swr.
+        (datetime(2026, 12, 11, 16, 0), "public, max-age=900, s-maxage=10800"),
         # Vendredi 19h : ouverture du créneau.
-        (datetime(2026, 12, 11, 19, 0), "s-maxage=600,"),
-        # Samedi 07h59 : plancher 60 s.
-        (datetime(2026, 12, 12, 7, 59, 30), "max-age=60, s-maxage=60,"),
+        (
+            datetime(2026, 12, 11, 19, 0),
+            "public, max-age=180, s-maxage=600, stale-while-revalidate=60",
+        ),
+        # Samedi 07h59:30 : plancher 60 s, sans swr.
+        (datetime(2026, 12, 12, 7, 59, 30), "public, max-age=60, s-maxage=60"),
+        # Changement d'heure été (29/03/2026 01:30 CET → 08:00 CEST = 5h30 = 19800 s réelles).
+        (datetime(2026, 3, 29, 1, 30), "public, max-age=900, s-maxage=19800"),
     ],
 )
 def test_match_aware_cache_control_follows_match_window(now, expected):
     header = match_aware_cache_control(180, 600, now.replace(tzinfo=_PARIS))
-    assert expected in header
+    assert header == expected
 
 
 @pytest.mark.asyncio

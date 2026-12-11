@@ -1896,6 +1896,7 @@ async def get_club_teams(
     response_description="Informations administratives, contacts et salle",
 )
 async def get_club_details(
+    response: Response,
     organisme_id: int = PathParam(
         ...,
         ge=1,
@@ -1911,4 +1912,6 @@ async def get_club_details(
         directus_fn=lambda: client.get_organisme_async(organisme_id),
         not_found_detail="Club introuvable.",
         error_context="Erreur interne lors de la récupération du club",
+        cache_control=TEAMS_CACHE_CONTROL,
+        response=response,
     )
