@@ -276,6 +276,28 @@ GET /api/v1/salle/{id}
 GET /api/v1/competition/{id}
 ```
 
+### Cache HTTP de l’API REST
+
+L’API annonce ses durées de cache dans `Cache-Control`. La colonne CDN correspond
+à `s-maxage` et s’applique si le proxy partagé respecte les en-têtes de l’API.
+
+| Réponses | Durée de fraîcheur CDN |
+| --- | --- |
+| Matchs, rencontres, poules et classements | 10 min pendant les créneaux de match ; jusqu’à 6 h en dehors |
+| Fiches de club et de compétition, listes d’équipes | 6 h |
+| Poules ou classements indisponibles (`degraded: true`) | 5 min ; le résultat vide ne signifie pas que les données n’existent pas |
+| Recherche globale (`/api/v1/search`) | 5 min ; jusqu’à 200 résultats par index, sans flux RSS |
+
+Les créneaux de match sont définis en **heure de Paris** : vendredi de 19 h à
+minuit, samedi et dimanche de 8 h à minuit. Minuit laisse une marge de 30 min
+pour la saisie des scores après 23 h 30. Hors créneau, la durée de fraîcheur
+diminue à l’approche du prochain créneau, avec un minimum de 60 s. Cette
+politique est la même pour tous les identifiants. `/api/v1/lives` conserve
+son cache court de 30 s et ne passe pas par le cache Cloudflare de l’API hébergée.
+
+Ce cache partagé est distinct du cache HTTP Hishel utilisé par le SDK pour
+ses appels aux sources de données.
+
 ## Configuration
 
 Le SDK fonctionne sans fichier de configuration. Les variables suivantes permettent de surcharger certains comportements :
