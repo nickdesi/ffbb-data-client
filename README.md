@@ -10,6 +10,8 @@
 [![Python](https://img.shields.io/pypi/pyversions/ffbb-data-client?style=for-the-badge&logo=python&logoColor=white&color=238636)](https://pypi.org/project/ffbb-data-client/)
 [![CI](https://github.com/nickdesi/ffbb-data-client/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nickdesi/ffbb-data-client/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE.txt)
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/nickdesi)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Soutenir-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/nickdesi)
 
 [Documentation](https://ffbb-api.desimone.fr/docs) · [API publique](https://ffbb-api.desimone.fr/) · [Exemples](examples/) · [Changelog](CHANGELOG.md)
 
