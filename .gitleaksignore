@@ -1,0 +1,23 @@
+# Historical non-personal / false-positive findings kept in git history.
+# Each entry is scoped to an exact historical commit, file, rule, and line
+# so that new secrets introduced in future commits are still detected.
+
+# Public generic FFBB anonymous client fallback tokens (not personal API keys)
+2521b3c006db7f6af7d2ccb458547bd6988a757e:Dockerfile:generic-api-key:36
+2521b3c006db7f6af7d2ccb458547bd6988a757e:Dockerfile:generic-api-key:37
+9fc862934be5162ddb1a2f80733d694adcda83bb:src/ffbb_data_client/config.py:generic-api-key:31
+
+# Synthetic test token used to verify log redaction
+ecf079ec16fb7d9b92618ddcd7fe3ff55abedc57:tests/test_secure_logging.py:generic-api-key:106
+
+# Historical documentation examples under .agent/skills/ (removed from HEAD)
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/api-documentation-generator/SKILL.md:curl-auth-header:147
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/api-documentation-generator/SKILL.md:generic-api-key:290
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/azure-security-keyvault-secrets-java/SKILL.md:generic-api-key:53
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/broken-authentication/SKILL.md:jwt:441
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/broken-authentication/SKILL.md:jwt:444
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/broken-authentication/SKILL.md:generic-api-key:457
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/code-documentation-doc-generate/resources/implementation-playbook.md:curl-auth-header:519
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/code-review-checklist/SKILL.md:generic-api-key:177
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/documentation-generation-doc-generate/resources/implementation-playbook.md:curl-auth-header:519
+691f213dc1cceecc0f370227b2c1849339978fcc:.agent/skills/ethical-hacking-methodology/SKILL.md:linkedin-client-id:115

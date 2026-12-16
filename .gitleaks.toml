@@ -1,0 +1,12 @@
+title = "gitleaks config for ffbb-data-client"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore OpenAPI SHA-1 version and SHA-256 checksums in generated discovery artefacts"
+regexTarget = "line"
+regexes = [
+    '''"openapi_(?:snapshot_)?sha256":\s*"[0-9a-f]{64}"''',
+    '''-\s*OpenAPI\s+(?:version|SHA256):\s*`[0-9a-f]{40,64}`''',
+]
