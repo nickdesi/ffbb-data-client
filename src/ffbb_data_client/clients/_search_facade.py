@@ -1180,7 +1180,8 @@ def search_many(self, searches: list[SearchSpec]) -> list[Any]:
     Returns:
         list[Any | None]: un résultat (list[MultiSearchResult] | None) par spec.
     """
-    return run_async(self.search_many_async(searches))
+    result: list[Any] = run_async(self.search_many_async(searches))
+    return result
 
 
 async def search_many_async(self, searches: list[SearchSpec]) -> list[Any]:
