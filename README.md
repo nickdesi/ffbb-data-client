@@ -288,7 +288,8 @@ L’API annonce ses durées de cache dans `Cache-Control`. La colonne CDN corres
 | Matchs, rencontres, poules et classements | 10 min pendant les créneaux de match ; jusqu’à 6 h en dehors |
 | Fiches de club et de compétition, listes d’équipes | 6 h |
 | Poules ou classements indisponibles (`degraded: true`) | 5 min ; le résultat vide ne signifie pas que les données n’existent pas |
-| Recherche globale (`/api/v1/search`) | 5 min ; jusqu’à 200 résultats par index, sans flux RSS |
+| Recherche globale (`/api/v1/search`) | 1 h ; jusqu’à 200 résultats par index, sans flux RSS |
+| Ressources introuvables (`404` propres via le pipeline) | 1 h ; évite les requêtes répétées vers Meilisearch |
 
 Les créneaux de match sont définis en **heure de Paris** : vendredi de 19 h à
 minuit, samedi et dimanche de 8 h à minuit. Minuit laisse une marge de 30 min

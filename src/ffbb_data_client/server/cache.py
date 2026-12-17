@@ -27,6 +27,7 @@ STATIC_ENTITY_CACHE_CONTROL = (
 )
 TEAMS_CACHE_CONTROL = STATIC_ENTITY_CACHE_CONTROL
 DEGRADED_CACHE_CONTROL = "public, max-age=60, s-maxage=300"
+NOT_FOUND_CACHE_CONTROL = "public, max-age=300, s-maxage=3600"
 
 
 def _next_match_window_start(now: datetime) -> datetime:

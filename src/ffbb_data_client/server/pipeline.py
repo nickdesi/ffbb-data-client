@@ -8,7 +8,7 @@ from typing import Any, TypeVar
 
 from fastapi import HTTPException, Response
 
-from .cache import _internal_error
+from .cache import NOT_FOUND_CACHE_CONTROL, _internal_error
 
 T = TypeVar("T")
 
@@ -45,14 +45,22 @@ class DataSourcePipeline:
         if DataSourcePipeline.is_directus_disabled(client):
             result = await meilisearch_fn()
             if result is None and raise_on_empty_meilisearch and not_found_detail:
-                raise HTTPException(status_code=404, detail=not_found_detail)
+                raise HTTPException(
+                    status_code=404,
+                    detail=not_found_detail,
+                    headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+                )
             _apply_headers()
             return result
 
         try:
             result = await directus_fn()
             if result is None and not_found_detail:
-                raise HTTPException(status_code=404, detail=not_found_detail)
+                raise HTTPException(
+                    status_code=404,
+                    detail=not_found_detail,
+                    headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+                )
             if response is not None and cache_control:
                 response.headers["Cache-Control"] = cache_control
             return result

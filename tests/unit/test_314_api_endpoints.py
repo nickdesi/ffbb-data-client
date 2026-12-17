@@ -43,7 +43,7 @@ async def test_search_merges_club_acronym_hits():
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             r = await ac.get("/api/v1/search?query=jav")
     assert r.status_code == 200
-    assert "s-maxage=300" in r.headers.get("cache-control", "")
+    assert "s-maxage=3600" in r.headers.get("cache-control", "")
     mock_client.multi_search_async.assert_called_with(name="jav", limit=200)
     assert [h["id"] for h in r.json()[0]["hits"]] == ["2", "9220", "1"]
 
@@ -85,7 +85,7 @@ async def test_search_q_alias_limit_and_singleflight_cache():
     assert r3.status_code == 200
     assert call_count == 1
     mock_client.multi_search_async.assert_called_with(name="Gerzat", limit=50)
-    assert "s-maxage=300" in r3.headers.get("cache-control", "")
+    assert "s-maxage=3600" in r3.headers.get("cache-control", "")
 
 
 @pytest.mark.asyncio
@@ -873,6 +873,60 @@ async def test_public_endpoints_cache_control_s_maxage():
             r_matches = await ac.get("/api/v1/club/9326/matches?limit=5")
             assert r_matches.status_code == 200
             assert "s-maxage=600" in r_matches.headers["cache-control"]
+
+
+@pytest.mark.asyncio
+async def test_not_found_pipeline_sets_negative_cache_control():
+    transport = ASGITransport(app=app)
+    mock_client = MagicMock()
+    mock_client.get_competition_async = AsyncMock(return_value=None)
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.competition_from_meilisearch",
+            AsyncMock(return_value=None),
+        ),
+        patch(
+            "ffbb_data_client.server.pipeline.DataSourcePipeline.is_directus_disabled",
+            return_value=True,
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_meili = await ac.get("/api/v1/competition/999999")
+            assert r_meili.status_code == 404
+            assert (
+                r_meili.headers.get("cache-control")
+                == "public, max-age=300, s-maxage=3600"
+            )
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.server.pipeline.DataSourcePipeline.is_directus_disabled",
+            return_value=False,
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_directus = await ac.get("/api/v1/competition/999999")
+            assert r_directus.status_code == 404
+            assert (
+                r_directus.headers.get("cache-control")
+                == "public, max-age=300, s-maxage=3600"
+            )
+
+    mock_client.get_competition_async = AsyncMock(side_effect=RuntimeError("boom"))
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.server.pipeline.DataSourcePipeline.is_directus_disabled",
+            return_value=False,
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_err = await ac.get("/api/v1/competition/999999")
+            assert r_err.status_code == 500
+            assert "cache-control" not in r_err.headers
 
 
 @pytest.mark.parametrize(
