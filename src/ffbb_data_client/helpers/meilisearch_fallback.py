@@ -391,6 +391,31 @@ async def meili_search_async(index: str, body: dict[str, Any]) -> list[dict[str,
     return hits if isinstance(hits, list) else []
 
 
+LOCAL_ORGANISME_LOGO_FALLBACKS: dict[str, str] = {
+    # SCABB Saint-Étienne Métropole (ARA0042091) — logo absent dans Meilisearch FFBB
+    "200000002678778": "9f5523a8-e19d-50ab-92ab-6540fde505c1",
+    "ARA0042091": "9f5523a8-e19d-50ab-92ab-6540fde505c1",
+}
+
+
+def resolve_organisme_logo_id(org: Any) -> str | None:
+    """Extrait l'UUID de logo d'un organisme ou applique le repli local data/logos."""
+    if not isinstance(org, dict):
+        return None
+    raw_logo = org.get("logo")
+    if isinstance(raw_logo, dict):
+        logo_id = str(raw_logo.get("id") or "").strip()
+        if logo_id:
+            return logo_id
+    elif isinstance(raw_logo, str) and raw_logo.strip():
+        return raw_logo.strip()
+    for key in (org.get("id"), org.get("code")):
+        k = str(key or "").strip()
+        if k and k in LOCAL_ORGANISME_LOGO_FALLBACKS:
+            return LOCAL_ORGANISME_LOGO_FALLBACKS[k]
+    return None
+
+
 async def organisme_from_meilisearch(
     organisme_id: int | str,
 ) -> dict[str, Any] | None:
@@ -401,6 +426,11 @@ async def organisme_from_meilisearch(
         {"q": f'"{oid}"', "attributesToSearchOn": ["id"], "limit": 5},
     )
     org = next((h for h in hits if str(h.get("id")) == oid), None)
+    if org and not org.get("logo"):
+        fallback_logo_id = resolve_organisme_logo_id(org)
+        if fallback_logo_id:
+            org = dict(org)
+            org["logo"] = {"id": fallback_logo_id}
     code = org.get("code") if org else None
     if org and code:
         engagements = await meili_search_async(
@@ -791,16 +821,8 @@ async def poule_from_meilisearch(
 
             org1 = r.get("idOrganismeEquipe1") or {}
             org2 = r.get("idOrganismeEquipe2") or {}
-            logo1 = (
-                (org1.get("logo") or {}).get("id")
-                if isinstance(org1, dict) and isinstance(org1.get("logo"), dict)
-                else (org1.get("logo") if isinstance(org1, dict) else "")
-            )
-            logo2 = (
-                (org2.get("logo") or {}).get("id")
-                if isinstance(org2, dict) and isinstance(org2.get("logo"), dict)
-                else (org2.get("logo") if isinstance(org2, dict) else "")
-            )
+            logo1 = resolve_organisme_logo_id(org1) or ""
+            logo2 = resolve_organisme_logo_id(org2) or ""
 
             dt_r = str(r.get("date_rencontre") or r.get("date") or "1970-01-01")
             horaire = ""

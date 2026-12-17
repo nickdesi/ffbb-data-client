@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Response
 from fastapi import Path as PathParam
 
 from ...config import API_FFBB_BASE_URL
+from ...helpers.meilisearch_fallback import LOCAL_ORGANISME_LOGO_FALLBACKS
 from ...utils.secure_logging import get_secure_logger
 from ..compat import api_attr
 
@@ -88,25 +89,33 @@ async def get_asset(
 
     from ...helpers.http_requests_utils import http_get_async
 
-    client = get_client()
-    url = f"{API_FFBB_BASE_URL}assets/{clean_id}"
     content_bytes: bytes | None = None
     media_type = "image/jpeg"
     last_error: Exception | None = None
 
-    try:
-        resp = await http_get_async(
-            url,
-            client.api_ffbb_client.headers,
-            cached_session=client.api_ffbb_client.async_cached_session,
-        )
-        if resp.status_code == 200 and resp.content:
-            mt = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-            if mt.startswith("image/"):
-                content_bytes = resp.content
-                media_type = mt
-    except Exception as e:
-        last_error = e
+    if clean_id in set(LOCAL_ORGANISME_LOGO_FALLBACKS.values()):
+        local = _load_local_logo(clean_id)
+        if local is not None:
+            content_bytes, media_type = local
+
+    if content_bytes is None:
+        client = get_client()
+        url = f"{API_FFBB_BASE_URL}assets/{clean_id}"
+        try:
+            resp = await http_get_async(
+                url,
+                client.api_ffbb_client.headers,
+                cached_session=client.api_ffbb_client.async_cached_session,
+            )
+            if resp.status_code == 200 and resp.content:
+                mt = (
+                    resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+                )
+                if mt.startswith("image/"):
+                    content_bytes = resp.content
+                    media_type = mt
+        except Exception as e:
+            last_error = e
 
     if content_bytes is None:
         local = _load_local_logo(clean_id)

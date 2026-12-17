@@ -21,6 +21,9 @@ from ...helpers.meilisearch_fallback import (
 from ...helpers.meilisearch_fallback import (
     organisme_from_meilisearch as _organisme_from_meilisearch,
 )
+from ...helpers.meilisearch_fallback import (
+    resolve_organisme_logo_id,
+)
 from ...helpers.normalization import parse_categorie
 from ...helpers.poule_archive import (
     load_archived_rencontres as _load_archived_rencontres,
@@ -475,12 +478,7 @@ def _meili_hit_to_match_card(
     r2_int = int(r2) if r2 is not None and str(r2).isdigit() else None
 
     opp_org = org2 if is_h else org1
-    opp_logo_raw = opp_org.get("logo") if isinstance(opp_org, dict) else None
-    opp_logo_id = (
-        opp_logo_raw.get("id")
-        if isinstance(opp_logo_raw, dict)
-        else (opp_logo_raw if isinstance(opp_logo_raw, str) else None)
-    )
+    opp_logo_id = resolve_organisme_logo_id(opp_org)
     card: dict[str, Any] = {
         "ffbbMatchId": str(hm.get("id")),
         "team": neq1 if is_h else neq2,
@@ -1379,12 +1377,7 @@ async def get_club_matches(
                         )
 
                     opp_org = org2 if is_home else org1
-                    opp_logo_id = (
-                        (opp_org.get("logo") or {}).get("id")
-                        if isinstance(opp_org, dict)
-                        and isinstance(opp_org.get("logo"), dict)
-                        else None
-                    )
+                    opp_logo_id = resolve_organisme_logo_id(opp_org)
                     opponent_logo = (
                         f"/api/v1/assets/{opp_logo_id}" if opp_logo_id else None
                     )
