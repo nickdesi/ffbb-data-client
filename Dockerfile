@@ -37,6 +37,7 @@ RUN pip uninstall -y setuptools wheel pip && \
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8000
 ENV HOST=0.0.0.0
+ENV FFBB_ENABLE_DIRECTUS="0"
 ENV REQUIRE_EGRESS_PROXY="0"
 
 USER appuser

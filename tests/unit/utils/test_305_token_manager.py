@@ -23,6 +23,7 @@ class Test020TokenManager(unittest.TestCase):
         # Save original env values
         self.original_api = os.environ.get(ENV_API_TOKEN)
         self.original_ms = os.environ.get(ENV_MEILISEARCH_TOKEN)
+        self.original_directus = os.environ.get("FFBB_ENABLE_DIRECTUS")
 
     def tearDown(self):
         """Restore environment after each test."""
@@ -35,6 +36,10 @@ class Test020TokenManager(unittest.TestCase):
             os.environ[ENV_MEILISEARCH_TOKEN] = self.original_ms
         else:
             os.environ.pop(ENV_MEILISEARCH_TOKEN, None)
+        if self.original_directus is not None:
+            os.environ["FFBB_ENABLE_DIRECTUS"] = self.original_directus
+        else:
+            os.environ.pop("FFBB_ENABLE_DIRECTUS", None)
 
     def test_ffbb_tokens_creation(self):
         """Test FFBBTokens can be created with both tokens."""
@@ -66,6 +71,20 @@ class Test020TokenManager(unittest.TestCase):
         self.assertEqual(tokens1.api_token, "env_api_token")
         self.assertEqual(tokens2.api_token, "env_api_token")
 
+    @patch("ffbb_data_client.utils.token_manager.make_http_request_with_retry")
+    def test_get_tokens_skips_directus_when_disabled(self, mock_http):
+        """When FFBB_ENABLE_DIRECTUS is unset or 0, get_tokens never calls Directus."""
+        os.environ.pop(ENV_API_TOKEN, None)
+        os.environ.pop(ENV_MEILISEARCH_TOKEN, None)
+        os.environ.pop("FFBB_ENABLE_DIRECTUS", None)
+
+        tokens = TokenManager.get_tokens()
+
+        self.assertEqual(tokens.api_token, DEFAULT_FALLBACK_API_TOKEN)
+        self.assertEqual(tokens.meilisearch_token, DEFAULT_FALLBACK_MEILISEARCH_TOKEN)
+        mock_http.assert_not_called()
+
+    @patch.dict(os.environ, {"FFBB_ENABLE_DIRECTUS": "1"})
     @patch("ffbb_data_client.utils.token_manager.make_http_request_with_retry")
     def test_get_tokens_from_api_when_env_missing(self, mock_http):
         """Test tokens are fetched from API when env vars are missing."""
@@ -128,6 +147,7 @@ class Test020TokenManager(unittest.TestCase):
         self.assertEqual(tokens.api_token, DEFAULT_FALLBACK_API_TOKEN)
         self.assertEqual(tokens.meilisearch_token, DEFAULT_FALLBACK_MEILISEARCH_TOKEN)
 
+    @patch.dict(os.environ, {"FFBB_ENABLE_DIRECTUS": "1"})
     @patch("ffbb_data_client.utils.token_manager.make_http_request_with_retry")
     def test_get_tokens_partial_env_fetches_from_api(self, mock_http):
         """Test API fetch when only one env var is set."""
@@ -150,6 +170,7 @@ class Test020TokenManager(unittest.TestCase):
         self.assertEqual(tokens.api_token, "api_from_fetch")
         self.assertEqual(tokens.meilisearch_token, "ms_from_fetch")
 
+    @patch.dict(os.environ, {"FFBB_ENABLE_DIRECTUS": "1"})
     @patch("ffbb_data_client.utils.token_manager.make_http_request_with_retry")
     def test_get_tokens_fallback_host_on_bunnycdn_403(self, mock_http):
         """A BunnyCDN block on all candidate UAs of one host moves to the next host."""
@@ -184,6 +205,7 @@ class Test020TokenManager(unittest.TestCase):
         hosts = [c.args[1].split("/items")[0] for c in mock_http.call_args_list]
         self.assertNotEqual(hosts[0], hosts[-1])
 
+    @patch.dict(os.environ, {"FFBB_ENABLE_DIRECTUS": "1"})
     @patch("ffbb_data_client.utils.token_manager.make_http_request_with_retry")
     def test_get_tokens_fallback_ua_on_same_host_on_bunnycdn_403(self, mock_http):
         """A BunnyCDN block on first UA triggers fallback UA on the same host."""
@@ -214,6 +236,7 @@ class Test020TokenManager(unittest.TestCase):
         hosts = [c.args[1].split("/items")[0] for c in mock_http.call_args_list]
         self.assertEqual(hosts[0], hosts[1])
 
+    @patch.dict(os.environ, {"FFBB_ENABLE_DIRECTUS": "1"})
     @patch("ffbb_data_client.utils.token_manager.make_http_request_with_retry")
     def test_get_tokens_fallback_to_default_tokens_when_all_uas_blocked_by_bunnycdn(
         self, mock_http

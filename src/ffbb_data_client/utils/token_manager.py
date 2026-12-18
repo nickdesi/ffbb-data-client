@@ -19,6 +19,7 @@ from ..config import (
     ENV_API_TOKEN,
     ENV_MEILISEARCH_TOKEN,
     FALLBACK_USER_AGENTS,
+    is_directus_enabled,
 )
 from ..exceptions import FFBBAuthenticationError, FFBBResponseValidationError
 from ..models.configuration_models import GetConfigurationResponse
@@ -120,6 +121,15 @@ class TokenManager:
 
         if api_token and meilisearch_token:
             return FFBBTokens(api_token=api_token, meilisearch_token=meilisearch_token)
+
+        # When Directus is disabled (default Meilisearch-first mode), never probe
+        # Directus /items/configuration across BunnyCDN pullzones.
+        if not is_directus_enabled():
+            return FFBBTokens(
+                api_token=api_token or DEFAULT_FALLBACK_API_TOKEN,
+                meilisearch_token=meilisearch_token
+                or DEFAULT_FALLBACK_MEILISEARCH_TOKEN,
+            )
 
         # Autonomous fast fallback on known official Directus & Meilisearch bearer tokens
         # if configuration endpoint is challenged or fails

@@ -6,7 +6,7 @@ import asyncio
 import os
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Query, Response
 from fastapi import Path as PathParam
 
 from ...models.query_fields_manager import QueryFieldsManager
@@ -14,7 +14,6 @@ from ...utils.secure_logging import get_secure_logger
 from ..cache import (
     DEGRADED_CACHE_CONTROL,
     STATIC_ENTITY_CACHE_CONTROL,
-    _internal_error,
     match_aware_cache_control,
 )
 from ..compat import api_attr
@@ -200,18 +199,35 @@ async def get_competition_detail(
 )
 async def get_saisons(response: Response):
     """Retourne la liste des saisons officielles FFBB avec indication de la saison en cours."""
+    from datetime import date
+
+    async def _local_active_saison() -> list[dict[str, Any]]:
+        today = date.today()
+        start_year = today.year if today.month >= 9 else today.year - 1
+        end_year = start_year + 1
+        code = f"{start_year}-{end_year}"
+        return [
+            {
+                "code": code,
+                "libelle": f"Saison {code}",
+                "actif": True,
+                "debut": f"{start_year}-09-01",
+                "fin": f"{end_year}-06-30",
+            }
+        ]
+
     client = get_client()
-    try:
-        response.headers["Cache-Control"] = (
-            "public, max-age=86400, stale-while-revalidate=3600"
-        )
-        return await client.get_saisons_async()
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise _internal_error(
-            "Erreur interne lors de la récupération des saisons", e
-        ) from e
+    return await DataSourcePipeline.resolve(
+        client,
+        meilisearch_fn=_local_active_saison,
+        directus_fn=client.get_saisons_async,
+        not_found_detail=None,
+        error_context="Erreur interne lors de la récupération des saisons",
+        cache_control="public, max-age=86400, stale-while-revalidate=3600",
+        data_source_header="local-fallback",
+        response=response,
+        raise_on_empty_meilisearch=False,
+    )
 
 
 @router.get(

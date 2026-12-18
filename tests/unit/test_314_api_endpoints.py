@@ -998,11 +998,51 @@ async def test_asset_proxy_endpoint():
             r_bad = await ac.get("/api/v1/assets/not-a-uuid")
             assert r_bad.status_code == 400
 
-            r_ok = await ac.get("/api/v1/assets/2784a7b8-1c06-4334-aa6e-16a371475971")
+            r_ok = await ac.get("/api/v1/assets/00000000-0000-4000-8000-000000000001")
             assert r_ok.status_code == 200
             assert r_ok.headers["content-type"] == "image/jpeg"
             assert "immutable" in r_ok.headers["cache-control"]
             assert r_ok.content == b"\xff\xd8\xff\xe0JFIF"
+
+
+@pytest.mark.asyncio
+async def test_assets_and_saisons_never_call_directus_when_disabled(monkeypatch):
+    from ffbb_data_client import api
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "0")
+    api._asset_bytes_cache.clear()
+    transport = ASGITransport(app=api.app)
+
+    class FFBBDataClient:
+        api_ffbb_client = SimpleNamespace(headers={}, async_cached_session=None)
+        get_saisons_async = AsyncMock(side_effect=AssertionError("Directus interdit"))
+
+    mock_http = AsyncMock(side_effect=AssertionError("Directus interdit"))
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=FFBBDataClient()),
+        patch(
+            "ffbb_data_client.helpers.http_requests_utils.http_get_async",
+            mock_http,
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_local = await ac.get(
+                "/api/v1/assets/2784a7b8-1c06-4334-aa6e-16a371475971"
+            )
+            assert r_local.status_code == 200
+            assert r_local.headers["content-type"] == "image/webp"
+
+            r_missing = await ac.get(
+                "/api/v1/assets/00000000-0000-4000-8000-000000000099"
+            )
+            assert r_missing.status_code == 404
+            mock_http.assert_not_called()
+
+            r_saisons = await ac.get("/api/v1/saisons")
+            assert r_saisons.status_code == 200
+            payload = r_saisons.json()
+            assert len(payload) == 1
+            assert payload[0]["actif"] is True
 
 
 @pytest.mark.asyncio

@@ -249,6 +249,32 @@ class Test016RetryTimeout(unittest.TestCase):
 
         self.assertFalse(should_retry(0, response, None, self.retry_config))
 
+    def test_directus_explicitly_disabled_blocks_sync_and_async_requests(self):
+        """FFBB_ENABLE_DIRECTUS=0 aborts Directus HTTP calls before any network I/O."""
+        import asyncio
+        import os
+        from unittest.mock import patch
+
+        from ffbb_data_client.utils.retry_utils import (
+            make_http_request_with_retry,
+            make_http_request_with_retry_async,
+        )
+
+        with patch.dict(os.environ, {"FFBB_ENABLE_DIRECTUS": "0"}):
+            with self.assertRaises(RuntimeError) as sync_ctx:
+                make_http_request_with_retry(
+                    "GET", "https://api.ffbb.com/items/configuration", {}
+                )
+            self.assertIn("FFBB_ENABLE_DIRECTUS=0", str(sync_ctx.exception))
+
+            with self.assertRaises(RuntimeError) as async_ctx:
+                asyncio.run(
+                    make_http_request_with_retry_async(
+                        "GET", "https://bo.ffbb.app/assets/123", {}
+                    )
+                )
+            self.assertIn("FFBB_ENABLE_DIRECTUS=0", str(async_ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

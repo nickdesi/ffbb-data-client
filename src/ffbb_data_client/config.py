@@ -48,6 +48,33 @@ FALLBACK_USER_AGENTS: list[str] = list(
 # Environment variable names for tokens
 ENV_API_TOKEN = "API_FFBB_APP_BEARER_TOKEN"  # noqa: S105
 ENV_MEILISEARCH_TOKEN = "MEILISEARCH_BEARER_TOKEN"  # noqa: S105
+ENV_ENABLE_DIRECTUS = "FFBB_ENABLE_DIRECTUS"
+
+DIRECTUS_HOSTS: tuple[str, ...] = (
+    "api.ffbb.com",
+    "bo.ffbb.com",
+    "bo.ffbb.app",
+    "api.ffbb.app",
+)
+
+
+def is_directus_enabled() -> bool:
+    """Return True only when Directus REST calls are explicitly enabled."""
+    return os.getenv(ENV_ENABLE_DIRECTUS, "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def is_directus_explicitly_disabled() -> bool:
+    """Return True when FFBB_ENABLE_DIRECTUS is explicitly set to a falsy value."""
+    raw = os.getenv(ENV_ENABLE_DIRECTUS)
+    if raw is None:
+        return False
+    return raw.strip().lower() in ("0", "false", "no", "off")
+
 
 # Jetons par défaut résilients en cas de verrouillage BunnyCDN WAF sur /items/configuration
 DEFAULT_FALLBACK_API_TOKEN = "bvBdsqADOnQmvFNzDRQnzYYw2g2J1ad6"  # noqa: S105
