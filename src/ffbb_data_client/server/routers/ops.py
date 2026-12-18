@@ -17,19 +17,10 @@ from pydantic import BaseModel, Field
 from ...helpers.meilisearch_fallback import _POULE_TO_COMP_CACHE, _SPORTSREGIONS_CACHE
 from ...utils.retry_utils import waf_blocked_hosts
 from ...utils.secure_logging import get_secure_logger
+from .. import middleware
 from ..cache import _logo_cache, _org_cache, _salle_cache
 from ..compat import api_attr
-from ..middleware import (
-    _API_START_TIME,
-    _LATENCY_BUCKETS,
-    _get_process_rss_mb,
-    _http_inflight,
-    _http_latency_bucket_counts,
-    _http_latency_count,
-    _http_latency_sum,
-    _http_requests,
-    _metrics_lock,
-)
+from ..middleware import _get_process_rss_mb
 
 logger = get_secure_logger("ffbb_data_client.api")
 router = APIRouter()
@@ -146,13 +137,13 @@ async def health_head():
 )
 async def metrics():
     """Expose les métriques temps réel du serveur au format officiel Prometheus."""
-    with _metrics_lock:
-        uptime = time.time() - _API_START_TIME
-        requests = dict(_http_requests)
-        lat_buckets = list(_http_latency_bucket_counts)
-        lat_sum = _http_latency_sum
-        lat_count = _http_latency_count
-        inflight = _http_inflight
+    with middleware._metrics_lock:
+        uptime = time.time() - middleware._API_START_TIME
+        requests = dict(middleware._http_requests)
+        lat_buckets = list(middleware._http_latency_bucket_counts)
+        lat_sum = middleware._http_latency_sum
+        lat_count = middleware._http_latency_count
+        inflight = middleware._http_inflight
 
     lines: list[str] = [
         "# HELP ffbb_api_uptime_seconds Uptime du serveur API en secondes",
@@ -173,7 +164,7 @@ async def metrics():
         "# TYPE ffbb_api_http_latency_seconds histogram",
     ]
     cumulative = 0
-    for i, bound in enumerate(_LATENCY_BUCKETS):
+    for i, bound in enumerate(middleware._LATENCY_BUCKETS):
         cumulative += lat_buckets[i]
         lines.append(
             f'ffbb_api_http_latency_seconds_bucket{{le="{bound}"}} {cumulative}'
@@ -193,6 +184,8 @@ async def metrics():
         f'ffbb_api_cache_entries{{cache="organisme"}} {len(_org_cache._cache)}',
         f'ffbb_api_cache_entries{{cache="logo"}} {len(_logo_cache._cache)}',
         f'ffbb_api_cache_entries{{cache="salle"}} {len(_salle_cache._cache)}',
+        f'ffbb_api_cache_entries{{cache="sportsregions"}} {len(_SPORTSREGIONS_CACHE)}',
+        f'ffbb_api_cache_entries{{cache="poule_comp"}} {len(_POULE_TO_COMP_CACHE)}',
         "",
         "# HELP ffbb_upstream_waf_blocked_seconds Secondes restantes du disjoncteur WAF par hote amont",
         "# TYPE ffbb_upstream_waf_blocked_seconds gauge",

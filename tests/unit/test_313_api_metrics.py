@@ -31,3 +31,22 @@ async def test_metrics_endpoint_returns_valid_prometheus_format():
         assert "ffbb_api_cache_entries" in text
         assert 'path="/health"' in text
         assert 'status="200"' in text
+        assert 'ffbb_api_cache_entries{cache="sportsregions"}' in text
+        assert 'ffbb_api_cache_entries{cache="poule_comp"}' in text
+
+        metrics = {
+            parts[0]: parts[1]
+            for line in text.splitlines()
+            if line and not line.startswith("#")
+            for parts in [line.split(" ", 1)]
+        }
+        lat_count = int(metrics["ffbb_api_http_latency_seconds_count"])
+        lat_inf = int(metrics['ffbb_api_http_latency_seconds_bucket{le="+Inf"}'])
+        lat_le_10 = int(metrics['ffbb_api_http_latency_seconds_bucket{le="10.0"}'])
+        lat_sum = float(metrics["ffbb_api_http_latency_seconds_sum"])
+        inflight = int(metrics["ffbb_api_http_inflight_requests"])
+        assert lat_count >= 1
+        assert lat_inf == lat_count
+        assert lat_le_10 <= lat_inf
+        assert lat_sum > 0.0
+        assert inflight >= 1
