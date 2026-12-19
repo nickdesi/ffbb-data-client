@@ -649,3 +649,10 @@ def test_watchdog_thresholds_scale_for_multiworker(
 
     monkeypatch.setattr(api.os, "getppid", lambda: 42)
     assert api._resolve_watchdog_thresholds_mb() == (216.0, 300.0)
+
+    # Worker uvicorn (multiprocessing.spawn) sous master PID 1 en conteneur Docker
+    import multiprocessing
+
+    monkeypatch.setattr(api.os, "getppid", lambda: 1)
+    monkeypatch.setattr(multiprocessing, "parent_process", lambda: object())
+    assert api._resolve_watchdog_thresholds_mb() == (216.0, 300.0)

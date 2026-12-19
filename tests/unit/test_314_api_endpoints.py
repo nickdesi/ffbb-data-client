@@ -1067,3 +1067,46 @@ async def test_get_asset_local_logo_fallback_on_403():
             assert r.status_code == 200
             assert r.headers["content-type"] == "image/webp"
             assert r.content[:4] == b"RIFF"
+
+
+@pytest.mark.asyncio
+async def test_get_club_teams_directus_disabled_returns_404_and_empty_200(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Avec FFBB_ENABLE_DIRECTUS=0, /teams ne doit jamais retomber sur Directus."""
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "0")
+    transport = ASGITransport(app=app)
+
+    class FFBBDataClient:
+        get_organisme_async = AsyncMock(side_effect=AssertionError("Directus interdit"))
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=FFBBDataClient()),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
+            AsyncMock(return_value=None),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_missing = await ac.get("/api/v1/club/6008/teams")
+            assert r_missing.status_code == 404
+            assert "s-maxage=3600" in r_missing.headers.get("cache-control", "")
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=FFBBDataClient()),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
+            AsyncMock(
+                return_value={"id": "6009", "nom": "CLUB VIDE", "engagements": []}
+            ),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_empty = await ac.get("/api/v1/club/6009/teams")
+            assert r_empty.status_code == 200
+            assert r_empty.json() == {
+                "organisme_id": 6009,
+                "nom": "CLUB VIDE",
+                "teams": [],
+                "count": 0,
+            }

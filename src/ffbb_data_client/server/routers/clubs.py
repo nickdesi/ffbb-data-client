@@ -41,6 +41,7 @@ from ...helpers.scorenco_fallback import (
 )
 from ...utils.secure_logging import get_secure_logger
 from ..cache import (
+    NOT_FOUND_CACHE_CONTROL,
     TEAMS_CACHE_CONTROL,
     _internal_error,
     _logo_cache,
@@ -1802,12 +1803,15 @@ async def get_club_teams(
     ),
 ):
     """Retourne la liste des équipes engagées pour un organisme/club."""
+    client = get_client()
+    directus_disabled = DataSourcePipeline.is_directus_disabled(client)
+
     # Fast-path Meilisearch : résolution instantanée (< 40ms, zéro WAF, zéro proxy)
     try:
         from ...helpers.meilisearch_fallback import organisme_from_meilisearch
 
         org_hit = await organisme_from_meilisearch(organisme_id)
-        if org_hit and org_hit.get("engagements"):
+        if org_hit and (org_hit.get("engagements") or directus_disabled):
             teams = []
             for eng in org_hit.get("engagements") or []:
                 comp = eng.get("idCompetition") or {}
@@ -1836,18 +1840,33 @@ async def get_club_teams(
                 "teams": teams,
                 "count": len(teams),
             }
+        if directus_disabled:
+            raise HTTPException(
+                status_code=404,
+                detail="Club introuvable.",
+                headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+            )
+    except HTTPException:
+        raise
     except Exception as e:
+        if directus_disabled:
+            raise _internal_error(
+                "Erreur interne lors de la récupération des équipes", e
+            ) from e
         logger.debug(
             "Fast-path Meilisearch get_club_teams %d: %s", int(organisme_id), e
         )
 
-    client = get_client()
     try:
         org = await asyncio.wait_for(
             client.get_organisme_async(organisme_id), timeout=5.0
         )
         if not org:
-            raise HTTPException(status_code=404, detail="Club introuvable.")
+            raise HTTPException(
+                status_code=404,
+                detail="Club introuvable.",
+                headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+            )
     except HTTPException:
         raise
     except Exception as e:

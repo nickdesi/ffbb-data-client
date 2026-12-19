@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import multiprocessing
 import os
 import signal
 from contextlib import asynccontextmanager
@@ -41,7 +42,7 @@ def get_client() -> FFBBDataClient:
 
 def _resolve_watchdog_thresholds_mb() -> tuple[float, float]:
     """Retourne les seuils (gc_mb, max_rss_mb) selon le mode mono/multi-worker."""
-    is_worker_child = os.getppid() > 1
+    is_worker_child = multiprocessing.parent_process() is not None or os.getppid() > 1
     default_max = 300.0 if is_worker_child else 500.0
     try:
         max_rss = float(os.getenv("FFBB_WATCHDOG_MAX_RSS_MB", str(default_max)))
