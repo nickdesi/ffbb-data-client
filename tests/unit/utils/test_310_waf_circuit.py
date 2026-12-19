@@ -654,5 +654,5 @@ def test_watchdog_thresholds_scale_for_multiworker(
     import multiprocessing
 
     monkeypatch.setattr(api.os, "getppid", lambda: 1)
-    monkeypatch.setattr(multiprocessing, "parent_process", lambda: object())
+    monkeypatch.setattr(multiprocessing, "parent_process", object)
     assert api._resolve_watchdog_thresholds_mb() == (216.0, 300.0)

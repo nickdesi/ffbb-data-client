@@ -72,10 +72,14 @@ def _national_logos_dir() -> Path:
 def _load_logo_from_dir(directory: Path, clean_id: str) -> tuple[bytes, str] | None:
     if not directory.exists():
         return None
+    base_str = str(directory.resolve())
     for ext, media_type in _LOCAL_LOGO_EXTS:
-        candidate = directory / f"{clean_id}{ext}"
-        if candidate.is_file():
-            return candidate.read_bytes(), media_type
+        fullpath = os.path.normpath(os.path.join(base_str, f"{clean_id}{ext}"))
+        if not fullpath.startswith(base_str + os.sep):
+            continue
+        if os.path.isfile(fullpath):
+            with open(fullpath, "rb") as handle:
+                return handle.read(), media_type
     return None
 
 

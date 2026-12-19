@@ -18,6 +18,7 @@ from ..utils.retry_utils import aclose_default_clients
 from ..utils.secure_logging import get_secure_logger
 from .middleware import _get_process_rss_mb, register_middlewares_and_handlers
 from .routers import (
+    _national_logos_sync_loop,
     assets_router,
     clubs_router,
     ops_router,
@@ -82,8 +83,6 @@ async def _memory_watchdog_task() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup and graceful shutdown."""
-    from .routers.assets import _national_logos_sync_loop
-
     watchdog = asyncio.create_task(_memory_watchdog_task())
     logos_sync = asyncio.create_task(_national_logos_sync_loop())
     try:
