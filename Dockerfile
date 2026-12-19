@@ -31,7 +31,7 @@ RUN pip uninstall -y setuptools wheel pip && \
     find /usr /var /root -iname "*setuptools*" -prune -exec rm -rf {} + && \
     groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin appuser && \
-    mkdir -p /app/data/archive /app/.cache && \
+    mkdir -p /app/data/archive /app/data/logos-national /app/.cache && \
     chown -R appuser:appuser /app/data /app/.cache
 
 ENV PYTHONUNBUFFERED=1

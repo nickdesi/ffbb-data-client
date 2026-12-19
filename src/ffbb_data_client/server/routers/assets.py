@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
+import os
 import re
+import tarfile
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, HTTPException, Response
 from fastapi import Path as PathParam
 
@@ -23,7 +29,22 @@ _DEFAULT_LOGOS_DIR = _BASE_DIR / "data" / "logos"
 if not _DEFAULT_LOGOS_DIR.exists():
     _DEFAULT_LOGOS_DIR = Path("/app/data/logos")
 
+_DEFAULT_NATIONAL_LOGOS_DIR = (
+    Path("/app/data/logos-national")
+    if Path("/app/data").exists()
+    else _BASE_DIR / "data" / "logos-national"
+)
+_DEFAULT_NATIONAL_LOGOS_URL = (
+    "https://github.com/nickdesi/ffbb-data-client/releases/download/"
+    "logos-national/logos-national.tar.gz"
+)
+_NATIONAL_SYNC_INTERVAL_S = 24 * 3600
+_NATIONAL_SYNC_COOLDOWN_S = 3600
+
 _ASSET_UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+_SAFE_LOGO_FILENAME_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|png|jpg|jpeg|svg)$"
+)
 _asset_bytes_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 _ASSET_CACHE_MAX = 256
 _LOCAL_LOGO_EXTS = (
@@ -41,16 +62,125 @@ def get_client() -> Any:
     return api_attr("get_client", _default_get_client)()
 
 
-def _load_local_logo(clean_id: str) -> tuple[bytes, str] | None:
-    """Charge un logo officiel embarqué localement si l'asset Directus est bloqué (403)."""
-    logos_dir: Path = api_attr("_LOGOS_DIR", _DEFAULT_LOGOS_DIR)
-    if not logos_dir.exists() or not _ASSET_UUID_RE.match(clean_id):
+def _national_logos_dir() -> Path:
+    env_dir = os.getenv("FFBB_NATIONAL_LOGOS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return _DEFAULT_NATIONAL_LOGOS_DIR
+
+
+def _load_logo_from_dir(directory: Path, clean_id: str) -> tuple[bytes, str] | None:
+    if not directory.exists():
         return None
     for ext, media_type in _LOCAL_LOGO_EXTS:
-        candidate = logos_dir / f"{clean_id}{ext}"
+        candidate = directory / f"{clean_id}{ext}"
         if candidate.is_file():
             return candidate.read_bytes(), media_type
     return None
+
+
+def _load_local_logo(clean_id: str) -> tuple[bytes, str] | None:
+    """Charge un logo local (overrides Git prioritaires, puis pack national WebP)."""
+    if not _ASSET_UUID_RE.match(clean_id):
+        return None
+    logos_dir: Path = api_attr("_LOGOS_DIR", _DEFAULT_LOGOS_DIR)
+    hit = _load_logo_from_dir(logos_dir, clean_id)
+    if hit is not None:
+        return hit
+    return _load_logo_from_dir(_national_logos_dir(), clean_id)
+
+
+def _extract_national_tar(raw_tar_gz: bytes, dest_dir: Path) -> int:
+    """Extrait uniquement les fichiers <uuid>.(webp|png|jpg|jpeg|svg) sans traversée de chemin."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    extracted = 0
+    with tarfile.open(fileobj=io.BytesIO(raw_tar_gz), mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            name = Path(member.name).name.lower()
+            if not _SAFE_LOGO_FILENAME_RE.match(name):
+                continue
+            src = tf.extractfile(member)
+            if src is None:
+                continue
+            tmp_path = dest_dir / f".{name}.{os.getpid()}.tmp"
+            final_path = dest_dir / name
+            try:
+                tmp_path.write_bytes(src.read())
+                tmp_path.replace(final_path)
+                extracted += 1
+            finally:
+                tmp_path.unlink(missing_ok=True)
+    return extracted
+
+
+async def sync_national_logos_once(
+    *,
+    url: str | None = None,
+    dest_dir: Path | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Télécharge et extrait le pack national de logos uniquement si l'ETag a changé."""
+    target_url = (
+        url
+        if url is not None
+        else os.getenv("FFBB_NATIONAL_LOGOS_URL", _DEFAULT_NATIONAL_LOGOS_URL)
+    ).strip()
+    if not target_url:
+        return {"status": "disabled"}
+
+    target_dir = dest_dir if dest_dir is not None else _national_logos_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    marker = target_dir / ".last_sync"
+    etag_file = target_dir / ".etag"
+
+    if not force and marker.is_file():
+        age_s = time.time() - marker.stat().st_mtime
+        if age_s < _NATIONAL_SYNC_COOLDOWN_S:
+            return {"status": "cooldown", "age_s": round(age_s, 1)}
+
+    headers = {"User-Agent": "ffbb-data-client-api/national-logos-sync"}
+    if not force and etag_file.is_file():
+        saved_etag = etag_file.read_text(encoding="utf-8").strip()
+        if saved_etag:
+            headers["If-None-Match"] = saved_etag
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(60.0, connect=10.0), follow_redirects=True
+        ) as client:
+            resp = await client.get(target_url, headers=headers)
+        if resp.status_code == 304:
+            marker.touch()
+            return {"status": "not_modified"}
+        if resp.status_code != 200 or not resp.content:
+            logger.info("Sync pack national logos ignorée (HTTP %d)", resp.status_code)
+            return {"status": "unavailable", "http_status": resp.status_code}
+
+        count = await asyncio.to_thread(_extract_national_tar, resp.content, target_dir)
+        new_etag = resp.headers.get("etag", "").strip()
+        if new_etag:
+            etag_file.write_text(new_etag, encoding="utf-8")
+        marker.touch()
+        logger.info(
+            "Pack national logos synchronisé: %d fichiers (%s)", count, target_dir
+        )
+        return {"status": "updated", "count": count}
+    except Exception as exc:
+        logger.warning("Erreur sync pack national logos: %s", exc)
+        return {"status": "error", "error": type(exc).__name__}
+
+
+async def _national_logos_sync_loop() -> None:
+    """Tâche de fond non bloquante maintenant le pack national de logos à jour."""
+    if os.getenv("PYTEST_CURRENT_TEST") or os.getenv(
+        "FFBB_NATIONAL_LOGOS_SYNC", "1"
+    ).lower() in ("0", "false", "no"):
+        return
+    while True:
+        await sync_national_logos_once()
+        await asyncio.sleep(_NATIONAL_SYNC_INTERVAL_S)
 
 
 @router.get(

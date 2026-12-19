@@ -82,12 +82,16 @@ async def _memory_watchdog_task() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup and graceful shutdown."""
+    from .routers.assets import _national_logos_sync_loop
+
     watchdog = asyncio.create_task(_memory_watchdog_task())
+    logos_sync = asyncio.create_task(_national_logos_sync_loop())
     try:
         yield
     finally:
         watchdog.cancel()
-        await asyncio.gather(watchdog, return_exceptions=True)
+        logos_sync.cancel()
+        await asyncio.gather(watchdog, logos_sync, return_exceptions=True)
         from ..helpers import scorenco_fallback
         from ..helpers.meilisearch_fallback import aclose_sportsregions_client
         from ..helpers.poule_archive import close_archive

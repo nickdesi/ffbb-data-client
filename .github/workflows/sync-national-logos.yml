@@ -1,0 +1,147 @@
+name: Sync National Club Logos (Release Pack)
+
+on:
+  schedule:
+    # Synchronisation hebdomadaire chaque lundi à 04h30 UTC
+    - cron: '30 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Re-télécharger même les logos déjà présents dans le pack (--force)'
+        required: false
+        default: false
+        type: boolean
+      prune:
+        description: 'Purger les UUIDs de logos absents de Meilisearch (--prune)'
+        required: false
+        default: true
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: sync-national-logos
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  RELEASE_TAG: logos-national
+
+jobs:
+  sync-national-logos:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install --no-cache-dir httpx pillow
+
+      - name: Restore previous national pack (delta sync)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/logos-national
+          if gh release download "$RELEASE_TAG" -p "logos-national.tar.gz" -D /tmp 2>/dev/null; then
+            tar -xzf /tmp/logos-national.tar.gz -C /tmp/logos-national
+            echo "Pack précédent restauré ($(ls -1 /tmp/logos-national | wc -l) fichiers)."
+          else
+            echo "Aucun pack précédent trouvé : initialisation depuis data/logos/."
+            python - <<'PY'
+          from pathlib import Path
+          from scripts.sync_logos import UUID_RE, convert_to_webp
+
+          dest = Path('/tmp/logos-national')
+          seeded = 0
+          for src in Path('data/logos').iterdir():
+              if not src.is_file() or not UUID_RE.match(src.stem.lower()):
+                  continue
+              raw = src.read_bytes()
+              if src.suffix.lower() == '.svg':
+                  (dest / f'{src.stem.lower()}.svg').write_bytes(raw)
+              else:
+                  webp = convert_to_webp(raw)
+                  if webp is not None:
+                      (dest / f'{src.stem.lower()}.webp').write_bytes(webp)
+                  else:
+                      (dest / src.name.lower()).write_bytes(raw)
+              seeded += 1
+          print(f'Initialisé avec {seeded} logos locaux.')
+          PY
+          fi
+
+      - name: Sync all French FFBB logos (Meilisearch + Directus -> WebP 256x256)
+        env:
+          MEILISEARCH_BEARER_TOKEN: ${{ secrets.MEILISEARCH_BEARER_TOKEN }}
+        run: |
+          set -euo pipefail
+          EXTRA_FLAGS=""
+          if [ "${{ inputs.force }}" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --force"
+          fi
+          if [ "${{ inputs.prune }}" != "false" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --prune"
+          fi
+          python scripts/sync_logos.py \
+            --national \
+            --dest /tmp/logos-national \
+            --webp \
+            --workers 8 \
+            --allow-partial \
+            $EXTRA_FLAGS | tee /tmp/sync_national.log
+
+      - name: Build archive and manifest
+        run: |
+          set -euo pipefail
+          tar -czf /tmp/logos-national.tar.gz -C /tmp/logos-national .
+          python - <<'PY'
+          import hashlib, json
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          archive = Path('/tmp/logos-national.tar.gz')
+          logos_dir = Path('/tmp/logos-national')
+          count = sum(1 for p in logos_dir.iterdir() if p.is_file())
+          sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+          manifest = {
+              'updated_at': datetime.now(timezone.utc).isoformat(),
+              'count': count,
+              'size_bytes': archive.stat().st_size,
+              'sha256': sha256,
+          }
+          Path('/tmp/manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          print(json.dumps(manifest))
+          PY
+
+      - name: Publish floating GitHub Release asset (logos-national)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          COUNT=$(python -c "import json; print(json.load(open('/tmp/manifest.json'))['count'])")
+          SIZE_MB=$(python -c "import json; print(round(json.load(open('/tmp/manifest.json'))['size_bytes']/1048576, 1))")
+          NOTES="Pack national automatique des logos officiels FFBB (WebP 256x256, hors historique Git).
+
+          - **Logos inclus** : ${COUNT}
+          - **Taille archive** : ${SIZE_MB} Mo
+          - **Mise à jour** : $(date -u '+%Y-%m-%d %H:%M UTC')"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" /tmp/logos-national.tar.gz /tmp/manifest.json --clobber
+            gh release edit "$RELEASE_TAG" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" \
+              /tmp/logos-national.tar.gz /tmp/manifest.json \
+              --prerelease \
+              --title "Pack National des Logos FFBB" \
+              --notes "$NOTES"
+          fi

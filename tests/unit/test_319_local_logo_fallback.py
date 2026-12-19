@@ -74,3 +74,71 @@ async def test_get_asset_serves_local_scabb_svg_without_directus():
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("image/svg+xml")
     assert b"<svg" in resp.content
+
+
+@pytest.mark.asyncio
+async def test_national_logos_sync_extracts_safe_files_and_uses_etag(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    import io
+    import tarfile
+
+    import httpx
+
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    valid_uuid = "11111111-2222-3333-4444-555555555555"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in (
+            (f"{valid_uuid}.webp", b"RIFF0000WEBPdata"),
+            ("../escape.webp", b"malicious"),
+            ("not-a-uuid.png", b"ignored"),
+        ):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    archive_bytes = buf.getvalue()
+
+    seen_headers: list[dict[str, str]] = []
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, headers: dict[str, str] | None = None):
+            seen_headers.append(dict(headers or {}))
+            if (headers or {}).get("If-None-Match") == '"etag-v1"':
+                return httpx.Response(304)
+            return httpx.Response(
+                200, content=archive_bytes, headers={"ETag": '"etag-v1"'}
+            )
+
+    monkeypatch.setattr(assets_router.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setenv("FFBB_NATIONAL_LOGOS_DIR", str(tmp_path))
+
+    res1 = await assets_router.sync_national_logos_once(
+        url="https://example.test/logos-national.tar.gz", dest_dir=tmp_path, force=True
+    )
+    assert res1 == {"status": "updated", "count": 1}
+    assert (tmp_path / f"{valid_uuid}.webp").read_bytes() == b"RIFF0000WEBPdata"
+    assert not (tmp_path / "not-a-uuid.png").exists()
+    assert not (tmp_path.parent / "escape.webp").exists()
+
+    # _load_local_logo sert désormais le logo depuis le pack national
+    loaded = assets_router._load_local_logo(valid_uuid)
+    assert loaded == (b"RIFF0000WEBPdata", "image/webp")
+
+    # Deuxième sync (après expiration du cooldown) : envoie If-None-Match et reçoit 304
+    (tmp_path / ".last_sync").unlink()
+    res2 = await assets_router.sync_national_logos_once(
+        url="https://example.test/logos-national.tar.gz", dest_dir=tmp_path
+    )
+    assert res2 == {"status": "not_modified"}
+    assert seen_headers[-1].get("If-None-Match") == '"etag-v1"'
