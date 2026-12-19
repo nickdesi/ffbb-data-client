@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.56] - 2026-12-19
+
+### Added
+- **Logos locaux** : ajout du logo officiel local de repli pour le **SCABB** et synchronisation des logos des clubs AURA (#77).
+
+### Changed
+- **Cache CDN & recherche (`/api/v1/search`)** : extension du TTL Edge de `/api/v1/search` à 1 h (`s-maxage=3600`, LRU 256 entrées / 10 min) et ajout du cache négatif sur les réponses `404` propres (`Cache-Control: public, max-age=300, s-maxage=3600`, jamais sur `5xx`/dégradé).
+- **CI, sécurité & documentation** : découpage des groupes de concurrence GitHub Actions par type d'événement, allowlist `gitleaks`, suppression de la notification FFBB MCP obsolète (#75) et ajout des badges GitHub Sponsors / Ko-fi au README.
+
+### Fixed
+- **Sanctuaire `FFBB_ENABLE_DIRECTUS=0`** : application stricte sur toute la pile (jetons, assets, saisons, couche HTTP) et garde-fou sur `/api/v1/club/{organisme_id}/teams` (retourne désormais `404` mis en cache sur club introuvable et `200` `teams: []` sur club sans engagements, au lieu de retomber sur Directus en `500`).
+- **Watchdog mémoire Docker multi-worker** : détection des workers `uvicorn` (`multiprocessing.spawn`) sous master PID 1 via `multiprocessing.parent_process() is not None`, rétablissant le seuil multi-worker à 300 Mo par worker (contre 500 Mo auparavant) pour éviter toute saturation de la limite cgroup de 768 MiB.
+- **Métriques Prometheus (`/metrics`)** : lecture en direct des compteurs du middleware HTTP (requêtes, latences, requêtes en cours) et exposition des caches `sportsregions` / `poule_comp`.
+- **Qualité & typage** : suppression d'un import `sqlite3` en double (#76) et annotation de retour `search_many` pour `mypy 2.5`.
+
 ## [2.4.55] - 2026-12-11
 
 ### Changed
