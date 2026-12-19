@@ -1,8 +1,8 @@
 # FFBB Data Client SDK
 
 > ⚠️ **Fichier auto-généré** par `tools/update_agents_md.py` — ne pas modifier manuellement.
-> Dernière mise à jour : ffbb-data-client | SDK total : ~23136 lignes de code
-> (clients: 6521, models: 9825, utils: 2803, helpers: 3987)
+> Dernière mise à jour : ffbb-data-client | SDK total : ~23620 lignes de code
+> (clients: 6569, models: 9825, utils: 3082, helpers: 4144)
 
 ## Langue
 Tous les documents de travail (walkthrough.md, implementation_plan.md) DOIVENT être en français.
@@ -24,7 +24,7 @@ Le SDK expose également des méthodes de recherche optimisées avec facettes, g
   le serveur FastAPI (`src/ffbb_data_client/api.py`) résout les routes publiques via **Meilisearch FFBB**
   (`meilisearch-prod.ffbb.app`), complète avec **SportsRegions** (`/ffbb/poules/{pid}`) et l'**archive SQLite**
   (`poule_archive.db`, matching ID-First sur `idOrganismeEquipe1/2`), et enrichit horaires/salles avec **Score'n'co**.
-- **Logos AURA** : embarqués dans `data/logos/` et servis par `/api/v1/assets/{uuid}` (sync `sync-aura-logos.yml`).
+- **Logos nationaux** : pack complet France (2 754+ logos WebP 256×256) synchronisé hors Git via `sync-national-logos.yml` (GitHub Release `logos-national`) et chargé en tâche de fond par `ETag` dans `/app/data/logos-national` ; overrides manuels (ex. SCABB) conservés dans `data/logos/` et servis prioritairement par `/api/v1/assets/{uuid}`.
 
 ## Variables d'environnement
 Le SDK résout automatiquement les jetons de sécurité via les variables d'environnement suivantes :
@@ -76,13 +76,13 @@ Ces directives inspirées d'Andrej Karpathy visent à éliminer les erreurs de c
 ```
 src/ffbb_data_client/
 ├── __init__.py            # Point d'entrée du SDK, expose FFBBDataClient et FFBBTokens
-├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6521 lignes)
+├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6569 lignes)
 ├── config.py              # Configuration centralisée (URLs, Headers, Endpoints, Facettes)
 ├── data/                  # Ressources et données statiques
-├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈3987 lignes)
+├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈4144 lignes)
 ├── models/                # Modèles de données Pydantic type-safe (≈9825 lignes)
 ├── py.typed               # Marqueur pour la compatibilité avec mypy
-└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈2803 lignes)
+└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈3082 lignes)
 ```
 
 ## Conventions de code
