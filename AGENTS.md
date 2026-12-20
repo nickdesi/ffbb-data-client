@@ -1,8 +1,8 @@
 # FFBB Data Client SDK
 
 > ⚠️ **Fichier auto-généré** par `tools/update_agents_md.py` — ne pas modifier manuellement.
-> Dernière mise à jour : ffbb-data-client | SDK total : ~23620 lignes de code
-> (clients: 6569, models: 9825, utils: 3082, helpers: 4144)
+> Dernière mise à jour : ffbb-data-client | SDK total : ~23866 lignes de code
+> (clients: 6575, models: 9825, utils: 3095, helpers: 4371)
 
 ## Langue
 Tous les documents de travail (walkthrough.md, implementation_plan.md) DOIVENT être en français.
@@ -20,10 +20,11 @@ Le SDK expose également des méthodes de recherche optimisées avec facettes, g
 
 
 ## Architecture de Production (`https://ffbb-api.desimone.fr`)
-- **Meilisearch-First (`FFBB_ENABLE_DIRECTUS=0`)** : `api.ffbb.app` / `bo.ffbb.com` (Directus) étant bloqués par BunnyCDN WAF,
-  le serveur FastAPI (`src/ffbb_data_client/api.py`) résout les routes publiques via **Meilisearch FFBB**
-  (`meilisearch-prod.ffbb.app`), complète avec **SportsRegions** (`/ffbb/poules/{pid}`) et l'**archive SQLite**
-  (`poule_archive.db`, matching ID-First sur `idOrganismeEquipe1/2`), et enrichit horaires/salles avec **Score'n'co**.
+- **Directus via Cloudflare Worker (`FFBB_ENABLE_DIRECTUS=1`)** : les appels Directus officiels (`api.ffbb.com`)
+  passent par le relais lecture seule **Cloudflare Worker** (`workers/ffbb-directus-proxy/`, authentifié via
+  `X-FFBB-Proxy-Secret`) pour contourner le blocage BunnyCDN WAF des IP résidentielles, avec **Meilisearch FFBB**
+  (`meilisearch-prod.ffbb.app`), l'**archive SQLite** (`poule_archive.db`) et **SportsRegions / Score'n'co**
+  conservés en filet de repli automatique (et comme mode par défaut `FFBB_ENABLE_DIRECTUS=0` en local/PyPI sans Worker).
 - **Logos nationaux** : pack complet France (2 754+ logos WebP 256×256) synchronisé hors Git via `sync-national-logos.yml` (GitHub Release `logos-national`) et chargé en tâche de fond par `ETag` dans `/app/data/logos-national` ; overrides manuels (ex. SCABB) conservés dans `data/logos/` et servis prioritairement par `/api/v1/assets/{uuid}`.
 
 ## Variables d'environnement
@@ -31,9 +32,11 @@ Le SDK résout automatiquement les jetons de sécurité via les variables d'envi
 
 | Variable | Défaut | Usage |
 |----------|--------|-------|
-| `FFBB_ENABLE_DIRECTUS` | `0` | Désactive Directus en production (architecture 100 % Meilisearch-First) |
+| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus (`1` en production via Cloudflare Worker ; `0` par défaut en local sans relais) |
+| `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | Origine Directus ou URL du Cloudflare Worker (`https://ffbb-directus-proxy.<account>.workers.dev/`) |
+| `FFBB_DIRECTUS_PROXY_SECRET` | — | Secret partagé envoyé dans `X-FFBB-Proxy-Secret` vers `API_FFBB_BASE_URL` |
 | `MEILISEARCH_BEARER_TOKEN` | — | Jeton Bearer pour interroger Meilisearch (`meilisearch-prod.ffbb.app`) |
-| `API_FFBB_APP_BEARER_TOKEN` | — | Opt-in uniquement si `FFBB_ENABLE_DIRECTUS=1` |
+| `API_FFBB_APP_BEARER_TOKEN` | — | Optionnel (auto-résolu via `/items/configuration` lorsque `FFBB_ENABLE_DIRECTUS=1`) |
 
 ## Règles de comportement des agents
 - **RTK OBLIGATOIRE** : Utilisez TOUJOURS le préfixe `rtk` pour toutes les commandes terminal
@@ -76,13 +79,13 @@ Ces directives inspirées d'Andrej Karpathy visent à éliminer les erreurs de c
 ```
 src/ffbb_data_client/
 ├── __init__.py            # Point d'entrée du SDK, expose FFBBDataClient et FFBBTokens
-├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6569 lignes)
+├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6575 lignes)
 ├── config.py              # Configuration centralisée (URLs, Headers, Endpoints, Facettes)
 ├── data/                  # Ressources et données statiques
-├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈4144 lignes)
+├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈4371 lignes)
 ├── models/                # Modèles de données Pydantic type-safe (≈9825 lignes)
 ├── py.typed               # Marqueur pour la compatibilité avec mypy
-└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈3082 lignes)
+└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈3095 lignes)
 ```
 
 ## Conventions de code

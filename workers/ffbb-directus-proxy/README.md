@@ -19,5 +19,4 @@ npx wrangler deploy
 export FFBB_ENABLE_DIRECTUS=1
 export API_FFBB_BASE_URL="https://ffbb-directus-proxy.<account>.workers.dev/"
 export FFBB_DIRECTUS_PROXY_SECRET="<votre-secret>"
-export FFBB_ENABLE_SUNDAYHEROES=0
 ```

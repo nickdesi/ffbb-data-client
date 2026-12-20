@@ -48,18 +48,12 @@ async def get_poule(
 ):
     """Retourne les détails complets, classements et rencontres d'une poule."""
     poule: Any = None
-    try:
-        from ...helpers.meilisearch_fallback import poule_from_meilisearch
-
-        poule = await poule_from_meilisearch(poule_id, competition_id)
-    except Exception:
-        poule = None
-
-    if not poule and os.getenv("FFBB_ENABLE_DIRECTUS", "0").lower() in (
+    directus_enabled = os.getenv("FFBB_ENABLE_DIRECTUS", "0").lower() in (
         "1",
         "true",
         "yes",
-    ):
+    )
+    if directus_enabled:
         client = get_client()
         try:
             poule = await asyncio.wait_for(
@@ -68,6 +62,14 @@ async def get_poule(
         except Exception as e:
             safe_err = str(e).replace("\r", " ").replace("\n", " ")
             logger.warning("Fallback get_poule %d: %s", int(poule_id), safe_err)
+            poule = None
+
+    if not poule:
+        try:
+            from ...helpers.meilisearch_fallback import poule_from_meilisearch
+
+            poule = await poule_from_meilisearch(poule_id, competition_id)
+        except Exception:
             poule = None
 
     if poule:
@@ -101,25 +103,6 @@ async def get_poule_classement(
     ),
 ):
     """Retourne le classement officiel d'une poule avec victoires, défaites, points et goal-average."""
-    try:
-        from ...helpers.meilisearch_fallback import poule_from_meilisearch
-
-        poule_hit = await poule_from_meilisearch(poule_id)
-        if poule_hit and poule_hit.get("classements"):
-            cls_list = poule_hit.get("classements") or []
-            response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
-            return {
-                "poule_id": poule_id,
-                "nom": poule_hit.get("nom", f"Poule {poule_id}"),
-                "classement": cls_list,
-                "count": len(cls_list),
-                "degraded": False,
-            }
-    except Exception as e:
-        logger.debug(
-            "Fallback Meilisearch classement indisponible: %s", type(e).__name__
-        )
-
     poule = None
     if os.getenv("FFBB_ENABLE_DIRECTUS", "0").lower() in ("1", "true", "yes"):
         client = get_client()
@@ -137,6 +120,26 @@ async def get_poule_classement(
                 "Fallback get_poule_classement %d: %s", int(poule_id), safe_err
             )
             poule = None
+
+    if not poule:
+        try:
+            from ...helpers.meilisearch_fallback import poule_from_meilisearch
+
+            poule_hit = await poule_from_meilisearch(poule_id)
+            if poule_hit and poule_hit.get("classements"):
+                cls_list = poule_hit.get("classements") or []
+                response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
+                return {
+                    "poule_id": poule_id,
+                    "nom": poule_hit.get("nom", f"Poule {poule_id}"),
+                    "classement": cls_list,
+                    "count": len(cls_list),
+                    "degraded": False,
+                }
+        except Exception as e:
+            logger.debug(
+                "Fallback Meilisearch classement indisponible: %s", type(e).__name__
+            )
 
     if not poule:
         response.headers["Cache-Control"] = DEGRADED_CACHE_CONTROL
