@@ -325,6 +325,18 @@ client = FFBBDataClient.create(
 )
 ```
 
+### Relais Directus via Cloudflare Worker (anti-blocage BunnyCDN)
+
+Si votre IP résidentielle ou serveur reçoit un `HTTP 403` BunnyCDN sur `api.ffbb.com`, vous pouvez déployer le relais lecture seule fourni dans [`workers/ffbb-directus-proxy/`](workers/ffbb-directus-proxy/README.md) (plan gratuit Cloudflare Workers) et activer Directus proprement :
+
+```bash
+export FFBB_ENABLE_DIRECTUS=1
+export API_FFBB_BASE_URL="https://ffbb-directus-proxy.<votre-compte>.workers.dev/"
+export FFBB_DIRECTUS_PROXY_SECRET="<votre-secret-partage>"
+```
+
+Le SDK envoie alors automatiquement l'en-tête `X-FFBB-Proxy-Secret` uniquement vers `API_FFBB_BASE_URL` (jamais vers d'autres hôtes), masque le secret dans les logs, et conserve Meilisearch en filet de repli automatique.
+
 ## Gestion des erreurs
 
 Le package expose une hiérarchie d’exceptions dédiée :

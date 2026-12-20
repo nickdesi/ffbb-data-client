@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-20
+
+### Added
+- **Relais Directus via Cloudflare Worker (`workers/ffbb-directus-proxy/`)** : ajout d'un Worker lecture seule (`GET`/`HEAD`) sécurisé par secret partagé (`X-FFBB-Proxy-Secret` comparé en temps constant) et liste blanche stricte (`/items/`, `/assets/`, `/json/`, `/server/`, `/health`) permettant de contourner définitivement le blocage BunnyCDN WAF `403` sur les IP résidentielles.
+- **Support SDK `FFBB_DIRECTUS_PROXY_SECRET`** : ajout de `get_directus_proxy_headers()` et `is_directus_url()` dans `config.py`, injection automatique de `X-FFBB-Proxy-Secret` dans `ApiFFBBAppClient` et `TokenManager` (strictement scopée à `API_FFBB_BASE_URL` sans fuite vers d'autres hôtes), et masquage automatique du secret dans `SecureLogger`.
+- **Pack national de logos FFBB (2 754+ logos WebP 256×256)** : synchronisation hebdomadaire hors Git via `sync-national-logos.yml` (GitHub Release `logos-national`) et chargement en tâche de fond par `ETag` dans `/app/data/logos-national`, tout en conservant la priorité aux overrides locaux de `data/logos/`.
+- **Découverte de phases ultérieures (repli SportsRegions)** : détection automatique des nouvelles poules de phases suivantes pour les déploiements hors Directus (`FFBB_ENABLE_DIRECTUS=0`).
+
+### Changed
+- **Routes poules Directus-first lorsque `FFBB_ENABLE_DIRECTUS=1`** : `/api/v1/poule/{id}` et `/api/v1/poule/{id}/classement` interrogent désormais Directus officiel en priorité (classements officiels avec forfaits/pénalités et calendriers nationaux complets), avec repli automatique et silencieux sur Meilisearch + Archive SQLite + SportsRegions/Score'n'co.
+- **Documentation & site web** : mise à jour de `README.md`, `AGENTS.md`, `website/index.html`, `website/llms*.txt` et `website/sitemap.xml` pour documenter l'architecture Directus via Cloudflare Worker.
+
+### Removed
+- **Suppression du fallback tiers SundayHeroes** : retrait complet de `sundayheroes_fallback.py`, de ses tests et de ses hooks dans `clubs.py` / `app.py` (zéro dépendance à une API tierce non officielle).
+- **Nettoyage logos AURA** : suppression de l'ancien workflow AURA et des logos redondants désormais couverts par le pack national.
+
+### Fixed
+- **Sécurité CodeQL** : résolution des alertes `path-injection`, `cyclic-import` et `unnecessary-lambda`.
+- **Garde-fou `REQUIRE_EGRESS_PROXY` & rate-limiter** : un relais personnalisé configuré via `API_FFBB_BASE_URL` est reconnu comme origine Directus pour le rate-limiter et la garde `FFBB_ENABLE_DIRECTUS=0` sans déclencher le blocage `REQUIRE_EGRESS_PROXY` réservé aux appels directs.
+
 ## [2.4.56] - 2026-12-19
 
 ### Added

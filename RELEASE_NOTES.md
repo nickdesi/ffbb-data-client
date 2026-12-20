@@ -1,6 +1,17 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.4.42 (Latest Release)
+## Version 2.5.0 (Latest Release)
+
+### 🚀 Relais Directus via Cloudflare Worker (Fin du blocage BunnyCDN 403) & Pack Logos National
+- **Cloudflare Worker Directus Proxy (`workers/ffbb-directus-proxy/`)** : déploiement d'un relais HTTP lecture seule (`GET`/`HEAD`) protégé par secret partagé (`X-FFBB-Proxy-Secret` vérifié en temps constant) et liste blanche stricte (`/items/`, `/assets/`, `/json/`, `/server/`, `/health`), permettant à `ffbb-api` et au SDK Python d'interroger `api.ffbb.com` sans blocage BunnyCDN 403.
+- **Intégration native dans le SDK** : nouvelle variable `FFBB_DIRECTUS_PROXY_SECRET` injectée uniquement vers `API_FFBB_BASE_URL` (`ApiFFBBAppClient` et `TokenManager`) et automatiquement masquée dans `SecureLogger`.
+- **Routes `/api/v1/poule/{id}` et `/classement` Directus-first (`FFBB_ENABLE_DIRECTUS=1`)** : retour aux données fédérales Directus natives (calendriers nationaux complets, toutes phases, classements officiels avec forfaits/pénalités), tout en conservant Meilisearch + Archive SQLite + SportsRegions/Score'n'co en filet de repli automatique (et en mode par défaut `FFBB_ENABLE_DIRECTUS=0` sans Worker).
+- **Zéro dépendance tierce non officielle** : suppression complète du fallback expérimental SundayHeroes.
+- **Pack national de logos (2 754+ logos WebP 256×256)** : synchronisation hors Git via GitHub Release `logos-national` et chargement runtime par `ETag`.
+
+---
+
+## Version 2.4.42
 
 ### 🎯 Official Mobile Base URL Switch (`api.ffbb.com`) & Live Directus Recovery
 - **Default Base URL Switch**: Switched `API_FFBB_BASE_URL` default from `https://bo.ffbb.com/` to `https://api.ffbb.com/`. Reverse engineering of the official FFBB React Native Hermes app bundle (`com.ffbb.ffbb` v2.4.1) proved that the official mobile app targets `https://api.ffbb.com` (Pullzone `5204911`), whereas `bo.ffbb.com` (Pullzone `6828445`) is the locked-down administrative back-office.
