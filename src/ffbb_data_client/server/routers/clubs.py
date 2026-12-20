@@ -42,6 +42,13 @@ from ...helpers.scorenco_fallback import (
 from ...helpers.scorenco_fallback import (
     fetch_scorenco_club_events as _fetch_scorenco_club_events,
 )
+from ...helpers.sundayheroes_fallback import (
+    fetch_sundayheroes_club_games as _fetch_sundayheroes_club_games,
+)
+from ...helpers.sundayheroes_fallback import (
+    is_sundayheroes_enabled,
+    sundayheroes_card_match,
+)
 from ...utils.secure_logging import get_secure_logger
 from ..cache import (
     NOT_FOUND_CACHE_CONTROL,
@@ -82,6 +89,12 @@ async def fetch_scorenco_club_events(*args: Any, **kwargs: Any) -> Any:
     return await api_attr("fetch_scorenco_club_events", _fetch_scorenco_club_events)(
         *args, **kwargs
     )
+
+
+async def fetch_sundayheroes_club_games(*args: Any, **kwargs: Any) -> Any:
+    return await api_attr(
+        "fetch_sundayheroes_club_games", _fetch_sundayheroes_club_games
+    )(*args, **kwargs)
 
 
 async def fetch_sportsregions_poule_rencontres(*args: Any, **kwargs: Any) -> Any:
@@ -524,6 +537,7 @@ def _merge_official_poule_rencontres_to_club(
     date_min_iso: str,
     date_max_iso: str,
     organisme_id: int | str | None = None,
+    poule_meta_seed: dict[str, dict[str, str]] | None = None,
 ) -> bool:
     """Complète ``matches_list`` avec les rencontres officielles FFBB (SportsRegions / archive).
 
@@ -533,17 +547,26 @@ def _merge_official_poule_rencontres_to_club(
     if not poule_rencontres_by_pid:
         return False
 
-    poule_meta: dict[str, dict[str, str]] = {}
+    poule_meta: dict[str, dict[str, str]] = {
+        str(k): {
+            "competition": str(v.get("competition") or ""),
+            "poule": str(v.get("poule") or ""),
+            "competitionUrl": str(v.get("competitionUrl") or ""),
+        }
+        for k, v in (poule_meta_seed or {}).items()
+        if k
+    }
     poule_teams: dict[str, set[str]] = {}
     opp_logos: dict[str, str] = {}
     for m in matches_list:
         pid = str(m.get("pouleId") or "")
-        if pid and pid not in poule_meta:
-            poule_meta[pid] = {
-                "competition": str(m.get("competition") or ""),
-                "poule": str(m.get("poule") or ""),
-                "competitionUrl": str(m.get("competitionUrl") or ""),
-            }
+        if pid:
+            entry = poule_meta.setdefault(
+                pid, {"competition": "", "poule": "", "competitionUrl": ""}
+            )
+            for field in ("competition", "poule", "competitionUrl"):
+                if not entry.get(field) and m.get(field):
+                    entry[field] = str(m[field])
         if pid and m.get("team"):
             poule_teams.setdefault(pid, set()).add(str(m["team"]))
         opp = _norm_team_label(str(m.get("opponent") or ""))
@@ -647,6 +670,12 @@ def _merge_official_poule_rencontres_to_club(
             if existing is not None:
                 if not existing.get("round") and r.get("numeroJournee"):
                     existing["round"] = str(r.get("numeroJournee"))
+                    changed = True
+                if not existing.get("competition") and meta.get("competition"):
+                    existing["competition"] = meta["competition"]
+                    changed = True
+                if not existing.get("poule") and meta.get("poule"):
+                    existing["poule"] = meta["poule"]
                     changed = True
                 if not existing.get("isPlayed") and is_played:
                     existing["isPlayed"] = True
@@ -960,6 +989,120 @@ def _merge_scorenco_club_events(
     return changed
 
 
+def _merge_sundayheroes_club_games(
+    matches_list: list[dict[str, Any]],
+    sh_games: list[dict[str, Any]],
+    club_logo_url: str | None,
+    poule_meta_seed: dict[str, dict[str, str]] | None = None,
+) -> bool:
+    """Enrichit ``matches_list`` via SundayHeroes sans jamais écraser les données officielles FFBB."""
+    if not sh_games:
+        return False
+
+    opp_logos: dict[str, str] = {}
+    for m in matches_list:
+        opp_norm = _norm_team_label(str(m.get("opponent") or ""))
+        logo = str(m.get("opponentLogo") or "")
+        if opp_norm and logo and opp_norm not in opp_logos:
+            opp_logos[opp_norm] = logo
+
+    # Associe (competition, poule) -> pouleId uniquement si non ambigu.
+    pid_by_label: dict[tuple[str, str], list[str]] = {}
+    for pid, meta in (poule_meta_seed or {}).items():
+        comp_k = _norm_team_label(str(meta.get("competition") or ""))
+        poule_k = _norm_team_label(str(meta.get("poule") or ""))
+        if comp_k and poule_k:
+            pid_by_label.setdefault((comp_k, poule_k), []).append(str(pid))
+
+    changed = False
+    for g in sh_games:
+        if not isinstance(g, dict):
+            continue
+        gid = str(g.get("id") or "").strip()
+        d_iso = str(g.get("date_iso") or "").strip()
+        if not gid or not d_iso:
+            continue
+
+        scored = sorted(
+            (
+                (sundayheroes_card_match(card, g), card)
+                for card in matches_list
+                if card.get("dateISO") == d_iso
+            ),
+            key=lambda pair: pair[0],
+            reverse=True,
+        )
+        scored = [pair for pair in scored if pair[0] > 0]
+        existing: dict[str, Any] | None = None
+        if scored and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+            existing = scored[0][1]
+
+        sh_time = str(g.get("time") or "").strip()
+        sh_loc = str(g.get("location") or "").strip()
+        sh_comp = str(g.get("competition") or "").strip()
+        sh_poule = str(g.get("poule") or "").strip()
+        sh_played = bool(g.get("is_played"))
+        s1_int = g.get("score_e1")
+        s2_int = g.get("score_e2")
+        is_home = bool(g.get("is_home"))
+
+        if existing is not None:
+            if str(existing.get("time") or "") in ("", "00:00") and sh_time:
+                existing["time"] = sh_time
+                changed = True
+            if not existing.get("location") and sh_loc:
+                existing["location"] = sh_loc
+                changed = True
+            if not existing.get("competition") and sh_comp:
+                existing["competition"] = sh_comp
+                changed = True
+            if not existing.get("poule") and sh_poule:
+                existing["poule"] = sh_poule
+                changed = True
+            if not existing.get("isPlayed") and sh_played:
+                existing["isPlayed"] = True
+                existing["scoreEquipe1"] = s1_int
+                existing["scoreEquipe2"] = s2_int
+                existing["scoreLocal"] = s1_int if existing.get("isHome") else s2_int
+                existing["scoreOpponent"] = s2_int if existing.get("isHome") else s1_int
+                changed = True
+            continue
+
+        mapped_pids = pid_by_label.get(
+            (_norm_team_label(sh_comp), _norm_team_label(sh_poule)), []
+        )
+        poule_id = mapped_pids[0] if len(mapped_pids) == 1 else ""
+        opp_label = str(g.get("opp_label") or "").strip()
+        card: dict[str, Any] = {
+            "ffbbMatchId": f"sh_{gid}",
+            "team": str(g.get("team_label") or "").strip(),
+            "opponent": opp_label,
+            "date": format_french_date(d_iso),
+            "dateISO": d_iso,
+            "time": sh_time or "00:00",
+            "location": sh_loc,
+            "isHome": is_home,
+            "competition": sh_comp,
+            "poule": sh_poule,
+            "pouleId": poule_id,
+            "round": None,
+            "isPlayed": sh_played,
+            "scoreLocal": (s1_int if is_home else s2_int) if sh_played else None,
+            "scoreOpponent": (s2_int if is_home else s1_int) if sh_played else None,
+            "scoreEquipe1": s1_int if sh_played else None,
+            "scoreEquipe2": s2_int if sh_played else None,
+            "competitionUrl": "",
+            "teamLogo": club_logo_url,
+        }
+        opp_norm = _norm_team_label(opp_label)
+        opp_logo = opp_logos.get(opp_norm)
+        if opp_logo:
+            card["opponentLogo"] = opp_logo
+        matches_list.append(card)
+        changed = True
+    return changed
+
+
 def _norm_team_label(name: str) -> str:
     return " ".join(str(name or "").upper().split())
 
@@ -1148,6 +1291,8 @@ async def get_club_matches(
         # Découvre les poules de phases ultérieures (ex. Phase 3) absentes de Meilisearch
         # via la passerelle SportsRegions pour ne pas manquer les matchs à venir.
         discovered_pids: list[str] = []
+        discovered_teams: list[dict[str, Any]] = []
+        eng_teams: list[dict[str, Any]] = []
         try:
             eng_teams = [
                 {
@@ -1162,6 +1307,9 @@ async def get_club_matches(
                     "poule_id": str((e.get("idPoule") or {}).get("id") or "")
                     if isinstance(e.get("idPoule"), dict)
                     else str(e.get("idPoule") or ""),
+                    "poule_nom": str((e.get("idPoule") or {}).get("nom") or "")
+                    if isinstance(e.get("idPoule"), dict)
+                    else "",
                 }
                 for e in (org_hit.get("engagements") or [])
                 if isinstance(e, dict)
@@ -1176,6 +1324,25 @@ async def get_club_matches(
             ]
         except Exception as e:
             logger.debug("Découverte phases SportsRegions %d: %s", int(organisme_id), e)
+
+        poule_meta_seed: dict[str, dict[str, str]] = {}
+        for meta_item in eng_teams + discovered_teams:
+            if not isinstance(meta_item, dict):
+                continue
+            mpid = str(meta_item.get("poule_id") or "").strip()
+            if not mpid:
+                continue
+            entry = poule_meta_seed.setdefault(
+                mpid, {"competition": "", "poule": "", "competitionUrl": ""}
+            )
+            comp_val = str(meta_item.get("competition") or "").strip()
+            poule_val = str(
+                meta_item.get("poule_nom") or meta_item.get("poule") or ""
+            ).strip()
+            if comp_val and not entry["competition"]:
+                entry["competition"] = comp_val
+            if poule_val and not entry["poule"]:
+                entry["poule"] = poule_val
 
         # Compléter hors fenêtre Meilisearch avec les sources officielles FFBB
         # (SportsRegions + archive SQLite officielle) AVANT Score'n'co pour que
@@ -1217,15 +1384,56 @@ async def get_club_matches(
                 sc_ds[:10],
                 sc_de[:10],
                 organisme_id=organisme_id,
+                poule_meta_seed=poule_meta_seed,
             )
 
         sc_enriched = _merge_scorenco_club_events(
             matches_list, sc_events, club_name, club_logo_url
         )
+
+        # Complément national SundayHeroes (toutes régions, Nat./Rég./Dép.) :
+        # appelé uniquement s'il manque des matchs, horaires, salles ou métadonnées,
+        # ou si SportsRegions n'a découvert aucune phase ultérieure pour ce club.
+        sh_enriched = False
+        needs_sh = is_sundayheroes_enabled() and (
+            not matches_list
+            or not discovered_pids
+            or any(
+                str(m.get("time") or "") in ("", "00:00")
+                or not m.get("location")
+                or not m.get("competition")
+                or not m.get("poule")
+                for m in matches_list
+            )
+        )
+        if needs_sh:
+            try:
+                sh_games = await fetch_sundayheroes_club_games(
+                    club_name,
+                    club_code=club_code,
+                    postal_code=postal_code,
+                    date_min_iso=sc_ds[:10],
+                    date_max_iso=sc_de[:10],
+                )
+                sh_enriched = _merge_sundayheroes_club_games(
+                    matches_list,
+                    sh_games,
+                    club_logo_url,
+                    poule_meta_seed=poule_meta_seed,
+                )
+            except Exception as e:
+                logger.debug("Fallback SundayHeroes club %d: %s", int(organisme_id), e)
+
         if sc_enriched and matches_list:
-            response.headers["X-FFBB-Data-Source"] = "meilisearch+scorenco"
+            src_header = "meilisearch+scorenco"
         elif matches_list:
-            response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
+            src_header = "meilisearch-window"
+        else:
+            src_header = ""
+        if sh_enriched:
+            src_header = f"{src_header}+sundayheroes" if src_header else "sundayheroes"
+        if src_header:
+            response.headers["X-FFBB-Data-Source"] = src_header
         matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
         response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
         total_count = len(matches_list)

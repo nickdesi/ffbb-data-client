@@ -91,7 +91,7 @@ async def lifespan(app: FastAPI):
         watchdog.cancel()
         logos_sync.cancel()
         await asyncio.gather(watchdog, logos_sync, return_exceptions=True)
-        from ..helpers import scorenco_fallback
+        from ..helpers import scorenco_fallback, sundayheroes_fallback
         from ..helpers.meilisearch_fallback import aclose_sportsregions_client
         from ..helpers.poule_archive import close_archive
 
@@ -101,6 +101,7 @@ async def lifespan(app: FastAPI):
             _client = None
         if hasattr(scorenco_fallback, "aclose"):
             await scorenco_fallback.aclose()
+        await sundayheroes_fallback.aclose()
         await aclose_sportsregions_client()
         close_archive()
         await aclose_default_clients()
