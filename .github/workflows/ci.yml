@@ -239,15 +239,3 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           parallel-finished: true
-
-  publish:
-    needs: finalize
-    if: ${{ github.event_name == 'push' && contains(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Publishing handled by Publish to PyPI workflow
-        run: |
-          echo "Tag validation completed by CI."
-          echo "PyPI publishing is centralized in .github/workflows/publish.yml."
