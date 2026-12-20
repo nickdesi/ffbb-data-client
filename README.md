@@ -35,7 +35,7 @@
 - résolution automatique des jetons publics ;
 - cache HTTP avec Hishel.
 
-Depuis la version `2.4.53`, les recherches principales utilisent Meilisearch en priorité. Les accès Directus sont désactivés par défaut afin d’éviter les réponses BunnyCDN WAF `403`.
+Depuis la version `2.4.53`, les recherches principales utilisent Meilisearch en priorité par défaut en local (`FFBB_ENABLE_DIRECTUS=0`) afin d’éviter les réponses BunnyCDN WAF `403`. En production (`https://ffbb-api.desimone.fr`), Directus est activé via le relais lecture seule **Cloudflare Worker** (`workers/ffbb-directus-proxy/`, `FFBB_ENABLE_DIRECTUS=1` + `API_FFBB_BASE_URL` + `FFBB_DIRECTUS_PROXY_SECRET`) avec repli automatique sur Meilisearch.
 
 ## Installation
 
@@ -310,7 +310,8 @@ Le SDK fonctionne sans fichier de configuration. Les variables suivantes permett
 | `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus avec `1` |
 | `MEILISEARCH_BEARER_TOKEN` | résolution automatique | Jeton Meilisearch explicite |
 | `API_FFBB_APP_BEARER_TOKEN` | résolution automatique | Jeton Directus explicite |
-| `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL Directus personnalisée |
+| `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL Directus ou relais Cloudflare Worker (`workers/ffbb-directus-proxy/`) |
+| `FFBB_DIRECTUS_PROXY_SECRET` | — | Secret partagé envoyé dans `X-FFBB-Proxy-Secret` vers `API_FFBB_BASE_URL` |
 | `FFBB_USER_AGENT` | `FFBB/2.4.1 (...)` | User-Agent HTTP |
 | `HTTP_PROXY` | aucun | Proxy HTTP sortant |
 | `HTTPS_PROXY` | aucun | Proxy HTTPS sortant |
