@@ -3,7 +3,12 @@ from __future__ import annotations
 import httpx
 from httpx import Client
 
-from ..config import API_FFBB_BASE_URL, DEFAULT_HEADERS, DEFAULT_USER_AGENT
+from ..config import (
+    API_FFBB_BASE_URL,
+    DEFAULT_HEADERS,
+    DEFAULT_USER_AGENT,
+    get_directus_proxy_headers,
+)
 from ..utils.cache_manager import CacheConfig, CacheManager
 from ..utils.retry_utils import (
     RetryConfig,
@@ -69,6 +74,7 @@ class ApiFFBBAppClient(
         self.cached_session = cached_session
         self.headers = {
             **DEFAULT_HEADERS,
+            **get_directus_proxy_headers(),
             "Authorization": f"Bearer {self._bearer_token}",
             "user-agent": DEFAULT_USER_AGENT,
         }

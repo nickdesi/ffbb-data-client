@@ -49,6 +49,8 @@ FALLBACK_USER_AGENTS: list[str] = list(
 ENV_API_TOKEN = "API_FFBB_APP_BEARER_TOKEN"  # noqa: S105
 ENV_MEILISEARCH_TOKEN = "MEILISEARCH_BEARER_TOKEN"  # noqa: S105
 ENV_ENABLE_DIRECTUS = "FFBB_ENABLE_DIRECTUS"
+ENV_DIRECTUS_PROXY_SECRET = "FFBB_DIRECTUS_PROXY_SECRET"  # noqa: S105
+DIRECTUS_PROXY_SECRET_HEADER = "X-FFBB-Proxy-Secret"
 
 DIRECTUS_HOSTS: tuple[str, ...] = (
     "api.ffbb.com",
@@ -56,6 +58,26 @@ DIRECTUS_HOSTS: tuple[str, ...] = (
     "bo.ffbb.app",
     "api.ffbb.app",
 )
+
+
+def get_directus_proxy_headers() -> dict[str, str]:
+    """Return the Cloudflare Worker proxy auth header when configured."""
+    secret = os.getenv(ENV_DIRECTUS_PROXY_SECRET, "").strip()
+    if not secret:
+        return {}
+    return {DIRECTUS_PROXY_SECRET_HEADER: secret}
+
+
+def is_directus_url(url: str) -> bool:
+    """Return True if URL targets a FFBB Directus host or configured Directus proxy."""
+    if any(h in url for h in DIRECTUS_HOSTS):
+        return True
+    configured_base = os.getenv("API_FFBB_BASE_URL", "").strip()
+    if configured_base:
+        normalized = configured_base.rstrip("/") + "/"
+        if url.startswith(normalized):
+            return True
+    return False
 
 
 def is_directus_enabled() -> bool:

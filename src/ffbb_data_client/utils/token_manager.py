@@ -19,6 +19,7 @@ from ..config import (
     ENV_API_TOKEN,
     ENV_MEILISEARCH_TOKEN,
     FALLBACK_USER_AGENTS,
+    get_directus_proxy_headers,
     is_directus_enabled,
 )
 from ..exceptions import FFBBAuthenticationError, FFBBResponseValidationError
@@ -178,8 +179,13 @@ class TokenManager:
 
         last_error: Exception | None = None
         for config_url in urls_to_try:
+            proxy_headers = (
+                get_directus_proxy_headers()
+                if config_url.startswith(API_FFBB_BASE_URL)
+                else {}
+            )
             for ua in candidate_user_agents:
-                headers = {"user-agent": ua}
+                headers = {"user-agent": ua, **proxy_headers}
                 reset_host_waf_block(config_url)
 
                 def _get_json() -> dict[str, Any]:

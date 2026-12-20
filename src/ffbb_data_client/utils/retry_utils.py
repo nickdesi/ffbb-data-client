@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from httpx import Client, Response
 
-from ..config import DIRECTUS_HOSTS, is_directus_explicitly_disabled
+from ..config import DIRECTUS_HOSTS, is_directus_explicitly_disabled, is_directus_url
 from .rate_limiter import get_directus_rate_limiter
 from .secure_logging import get_secure_logger
 
@@ -473,13 +473,14 @@ def make_http_request_with_retry(
     if (blocked := _waf_short_circuit(method, url)) is not None:
         return blocked
 
-    is_directus = any(h in url for h in DIRECTUS_HOSTS)
+    is_raw_directus = any(h in url for h in DIRECTUS_HOSTS)
+    is_directus = is_directus_url(url)
     if is_directus and is_directus_explicitly_disabled():
         raise RuntimeError(
             "Directus HTTP calls are disabled (FFBB_ENABLE_DIRECTUS=0). "
             "Request aborted to avoid BunnyCDN WAF traffic."
         )
-    if is_directus and os.getenv("REQUIRE_EGRESS_PROXY", "0") in (
+    if is_raw_directus and os.getenv("REQUIRE_EGRESS_PROXY", "0") in (
         "1",
         "true",
         "yes",
@@ -649,13 +650,14 @@ async def make_http_request_with_retry_async(
     if (blocked := _waf_short_circuit(method, url)) is not None:
         return blocked
 
-    is_directus = any(h in url for h in DIRECTUS_HOSTS)
+    is_raw_directus = any(h in url for h in DIRECTUS_HOSTS)
+    is_directus = is_directus_url(url)
     if is_directus and is_directus_explicitly_disabled():
         raise RuntimeError(
             "Directus HTTP calls are disabled (FFBB_ENABLE_DIRECTUS=0). "
             "Request aborted to avoid BunnyCDN WAF traffic."
         )
-    if is_directus and os.getenv("REQUIRE_EGRESS_PROXY", "0") in (
+    if is_raw_directus and os.getenv("REQUIRE_EGRESS_PROXY", "0") in (
         "1",
         "true",
         "yes",

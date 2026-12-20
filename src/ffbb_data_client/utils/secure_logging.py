@@ -50,6 +50,11 @@ class SecureLogger:
             r"Authorization:\s*Bearer\s+[A-Za-z0-9\-_\.]+",
             "Authorization: Bearer ***MASKED***",
         ),
+        # Cloudflare Worker Directus proxy secret header
+        (
+            r"X-FFBB-Proxy-Secret[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9\-_\.]+[\"']?",
+            'X-FFBB-Proxy-Secret: "***MASKED***"',
+        ),
         # API tokens in various formats
         (
             r'token["\']?\s*[:=]\s*["\']?[A-Za-z0-9\-_\.]+["\']?',
