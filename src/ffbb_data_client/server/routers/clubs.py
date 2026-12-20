@@ -16,6 +16,9 @@ from ...helpers.meilisearch_fallback import (
     club_rencontres_from_meilisearch as _club_rencontres_from_meilisearch,
 )
 from ...helpers.meilisearch_fallback import (
+    discover_sportsregions_club_phase_teams as _discover_sportsregions_club_phase_teams,
+)
+from ...helpers.meilisearch_fallback import (
     fetch_sportsregions_poule_rencontres as _fetch_sportsregions_poule_rencontres,
 )
 from ...helpers.meilisearch_fallback import (
@@ -84,6 +87,13 @@ async def fetch_scorenco_club_events(*args: Any, **kwargs: Any) -> Any:
 async def fetch_sportsregions_poule_rencontres(*args: Any, **kwargs: Any) -> Any:
     return await api_attr(
         "fetch_sportsregions_poule_rencontres", _fetch_sportsregions_poule_rencontres
+    )(*args, **kwargs)
+
+
+async def discover_sportsregions_club_phase_teams(*args: Any, **kwargs: Any) -> Any:
+    return await api_attr(
+        "discover_sportsregions_club_phase_teams",
+        _discover_sportsregions_club_phase_teams,
     )(*args, **kwargs)
 
 
@@ -1135,12 +1145,45 @@ async def get_club_matches(
                     poule_ids=sc_poule_ids,
                 )
 
+        # Découvre les poules de phases ultérieures (ex. Phase 3) absentes de Meilisearch
+        # via la passerelle SportsRegions pour ne pas manquer les matchs à venir.
+        discovered_pids: list[str] = []
+        try:
+            eng_teams = [
+                {
+                    "competition": str((e.get("idCompetition") or {}).get("nom") or "")
+                    if isinstance(e.get("idCompetition"), dict)
+                    else "",
+                    "competition_id": str(
+                        (e.get("idCompetition") or {}).get("id") or ""
+                    )
+                    if isinstance(e.get("idCompetition"), dict)
+                    else "",
+                    "poule_id": str((e.get("idPoule") or {}).get("id") or "")
+                    if isinstance(e.get("idPoule"), dict)
+                    else str(e.get("idPoule") or ""),
+                }
+                for e in (org_hit.get("engagements") or [])
+                if isinstance(e, dict)
+            ]
+            discovered_teams = await discover_sportsregions_club_phase_teams(
+                club_name, eng_teams
+            )
+            discovered_pids = [
+                str(t.get("poule_id") or "")
+                for t in discovered_teams
+                if isinstance(t, dict) and t.get("poule_id")
+            ]
+        except Exception as e:
+            logger.debug("Découverte phases SportsRegions %d: %s", int(organisme_id), e)
+
         # Compléter hors fenêtre Meilisearch avec les sources officielles FFBB
         # (SportsRegions + archive SQLite officielle) AVANT Score'n'co pour que
         # les noms d'équipes FFBB fassent toujours foi.
         active_pids = list(
             dict.fromkeys(
                 [str(m.get("pouleId") or "") for m in matches_list if m.get("pouleId")]
+                + discovered_pids
                 + [
                     extract_poule_id_from_fede_url(
                         (ev.get("competition") or {}).get("fede_url")
@@ -1832,6 +1875,22 @@ async def get_club_teams(
                             else str(poule or "")
                         ),
                     }
+                )
+            try:
+                discovered = await discover_sportsregions_club_phase_teams(
+                    str(org_hit.get("nom", "") or ""), teams
+                )
+                known_pids = {str(t.get("poule_id") or "") for t in teams}
+                for item in discovered:
+                    pid = str(item.get("poule_id") or "")
+                    if pid and pid not in known_pids:
+                        teams.append(item)
+                        known_pids.add(pid)
+            except Exception as e:
+                logger.debug(
+                    "Découverte phases SportsRegions get_club_teams %d: %s",
+                    int(organisme_id),
+                    e,
                 )
             response.headers["Cache-Control"] = TEAMS_CACHE_CONTROL
             return {

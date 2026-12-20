@@ -288,6 +288,233 @@ async def fetch_sportsregions_poule_rencontres(
     return _copy_rencontres(result, competition_id)
 
 
+_SR_COMP_CACHE: OrderedDict[str, tuple[float, list[tuple[int, str, str]], float]] = (
+    OrderedDict()
+)
+_SR_COMP_CACHE_MAX = 256
+_SR_COMP_TTL_S = 1800.0
+_SR_PHASE_TEAMS_CACHE: OrderedDict[
+    tuple[str, tuple[str, ...]], tuple[float, list[dict[str, Any]], float]
+] = OrderedDict()
+_SR_PHASE_TEAMS_CACHE_MAX = 256
+_SR_PHASE_BLOCK_RE = re.compile(
+    r'<div[^>]*class="[^"]*niveau-competition-ffbb[^"]*"[^>]*>(.*?)</div>\s*</div>',
+    re.S | re.I,
+)
+_SR_PHASE_NUM_RE = re.compile(r"phase\s*(\d+)", re.I)
+_SR_POULE_LINK_RE = re.compile(
+    r'<a[^>]*href="[^"]*/ffbb/poules/(\d+)"[^>]*>(.*?)</a>',
+    re.S | re.I,
+)
+
+
+def _set_bounded_cache(
+    cache: OrderedDict[Any, Any], key: Any, entry: Any, max_size: int
+) -> None:
+    if key in cache:
+        cache.move_to_end(key)
+    cache[key] = entry
+    while len(cache) > max_size:
+        cache.popitem(last=False)
+
+
+def _parse_sportsregions_competition_phases(
+    page_html: str,
+) -> list[tuple[int, str, str]]:
+    """Extrait les couples ``(phase_num, poule_id, poule_label)`` d'une page compétition."""
+    results: list[tuple[int, str, str]] = []
+    seen_pids: set[str] = set()
+    for block in _SR_PHASE_BLOCK_RE.findall(page_html):
+        m_phase = _SR_PHASE_NUM_RE.search(_SR_TAG_RE.sub(" ", block[:400]))
+        if not m_phase:
+            continue
+        phase_num = int(m_phase.group(1))
+        for pid, raw_label in _SR_POULE_LINK_RE.findall(block):
+            if pid in seen_pids:
+                continue
+            seen_pids.add(pid)
+            label = " ".join(html_lib.unescape(_SR_TAG_RE.sub(" ", raw_label)).split())
+            results.append((phase_num, pid, label))
+    return results
+
+
+def _match_sr_team_number(raw_name: str, norm_club: str) -> str | None:
+    """Retourne le numéro d'équipe si ``raw_name`` appartient strictement à ``norm_club``."""
+    norm = _norm_team(raw_name)
+    if not norm or not norm_club:
+        return None
+    if norm == norm_club:
+        return "1"
+    if norm.startswith(f"{norm_club} - "):
+        suffix = norm[len(norm_club) + 3 :].strip()
+        return suffix if suffix.isdigit() else "1"
+    return None
+
+
+async def _fetch_sportsregions_competition_phases(
+    comp_id: str,
+) -> list[tuple[int, str, str]]:
+    """Récupère les poules par phase d'une compétition via SportsRegions (cache 30 min)."""
+    cid = str(comp_id).strip()
+    if not cid.isdigit():
+        return []
+    now = time.monotonic()
+    cached = _SR_COMP_CACHE.get(cid)
+    if cached and (now - cached[0]) < cached[2]:
+        return cached[1]
+    if now < float(_SPORTSREGIONS_STATE["unavailable_until"]):
+        return cached[1] if cached else []
+
+    sem = _get_sportsregions_semaphore()
+    async with sem:
+        now = time.monotonic()
+        cached = _SR_COMP_CACHE.get(cid)
+        if cached and (now - cached[0]) < cached[2]:
+            return cached[1]
+        if now < float(_SPORTSREGIONS_STATE["unavailable_until"]):
+            return cached[1] if cached else []
+        base_url = os.getenv(
+            "FFBB_SPORTSREGIONS_BASE_URL", "https://www.gerzatbasket.com"
+        ).rstrip("/")
+        url = f"{base_url}/ffbb/competitions/competition-{cid}"
+        try:
+            client = _get_sportsregions_client()
+            resp = await client.get(url)
+        except Exception:
+            _SPORTSREGIONS_STATE["unavailable_until"] = (
+                time.monotonic() + _SPORTSREGIONS_COOLDOWN_S
+            )
+            return cached[1] if cached else []
+
+        checked_at = time.monotonic()
+        if resp.status_code == 200:
+            _SPORTSREGIONS_STATE["unavailable_until"] = 0.0
+            parsed = _parse_sportsregions_competition_phases(resp.text)
+            _set_bounded_cache(
+                _SR_COMP_CACHE,
+                cid,
+                (checked_at, parsed, _SR_COMP_TTL_S),
+                _SR_COMP_CACHE_MAX,
+            )
+            return parsed
+        if resp.status_code == 404:
+            # Normal hors périmètre du site club : cache négatif sans ouvrir le circuit.
+            _set_bounded_cache(
+                _SR_COMP_CACHE,
+                cid,
+                (checked_at, [], _SR_COMP_TTL_S),
+                _SR_COMP_CACHE_MAX,
+            )
+            return []
+        _SPORTSREGIONS_STATE["unavailable_until"] = (
+            checked_at + _SPORTSREGIONS_COOLDOWN_S
+        )
+        return cached[1] if cached else []
+
+
+async def discover_sportsregions_club_phase_teams(
+    club_name: str,
+    existing_teams: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Découvre les engagements de phases ultérieures absents de Meilisearch via SportsRegions.
+
+    Ne cible que les compétitions départementales de Phase 1 déjà connues pour le club
+    et n'inspecte que les poules de numéro de phase strictement supérieur à la phase max connue.
+    """
+    if os.getenv("FFBB_ENABLE_SPORTSREGIONS", "1").lower() in ("0", "false", "no"):
+        return []
+    norm_club = _norm_team(club_name)
+    if not norm_club or not existing_teams:
+        return []
+
+    known_pids = {
+        str(t.get("poule_id") or "").strip()
+        for t in existing_teams
+        if str(t.get("poule_id") or "").strip()
+    }
+    cache_key = (norm_club, tuple(sorted(known_pids)))
+    now = time.monotonic()
+    cached = _SR_PHASE_TEAMS_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < cached[2]:
+        return [dict(item) for item in cached[1]]
+
+    # Détermine la phase maximale déjà connue par libellé de compétition de base.
+    max_phase_by_base: dict[str, int] = {}
+    base_comps: list[tuple[str, str]] = []
+    seen_base_ids: set[str] = set()
+    for t in existing_teams:
+        comp_name = str(t.get("competition") or "").strip()
+        comp_id = str(t.get("competition_id") or "").strip()
+        comp_lower = comp_name.lower()
+        if "départemental" not in comp_lower and "departemental" not in comp_lower:
+            continue
+        m_phase = _SR_PHASE_NUM_RE.search(comp_name)
+        base_name = re.sub(r"\s*-\s*phase\s*\d+\s*$", "", comp_name, flags=re.I).strip()
+        base_key = _norm_team(base_name)
+        phase_num = int(m_phase.group(1)) if m_phase else 1
+        if phase_num > max_phase_by_base.get(base_key, 0):
+            max_phase_by_base[base_key] = phase_num
+        if not m_phase and comp_id.isdigit() and comp_id not in seen_base_ids:
+            seen_base_ids.add(comp_id)
+            base_comps.append((comp_id, base_name))
+
+    if not base_comps:
+        return []
+
+    discovered: list[dict[str, Any]] = []
+    seen_new_pids: set[str] = set()
+    for base_cid, base_name in base_comps:
+        min_phase = max_phase_by_base.get(_norm_team(base_name), 1)
+        phases = await _fetch_sportsregions_competition_phases(base_cid)
+        candidates = [
+            (phase_num, pid, label)
+            for phase_num, pid, label in phases
+            if phase_num > min_phase
+            and pid not in known_pids
+            and pid not in seen_new_pids
+        ]
+        if not candidates:
+            continue
+        poule_rows = await asyncio.gather(
+            *(fetch_sportsregions_poule_rencontres(pid) for _, pid, _ in candidates),
+            return_exceptions=True,
+        )
+        for (phase_num, pid, label), rows in zip(candidates, poule_rows, strict=False):
+            if not isinstance(rows, list) or not rows:
+                continue
+            team_number: str | None = None
+            for row in rows:
+                for key in ("nomEquipe1", "nomEquipe2"):
+                    matched = _match_sr_team_number(str(row.get(key) or ""), norm_club)
+                    if matched is not None:
+                        team_number = matched
+                        break
+                if team_number is not None:
+                    break
+            if team_number is None:
+                continue
+            seen_new_pids.add(pid)
+            discovered.append(
+                {
+                    "engagement_id": "",
+                    "team_number": team_number,
+                    "competition": f"{base_name} - Phase {phase_num}",
+                    "competition_id": base_cid,
+                    "poule_id": pid,
+                    "poule_nom": label,
+                    "source": "sportsregions",
+                }
+            )
+
+    _set_bounded_cache(
+        _SR_PHASE_TEAMS_CACHE,
+        cache_key,
+        (time.monotonic(), discovered, _SR_COMP_TTL_S),
+        _SR_PHASE_TEAMS_CACHE_MAX,
+    )
+    return [dict(item) for item in discovered]
+
+
 def register_poule_competition(
     poule_id: int | str, competition_id: int | str, poule_nom: str = ""
 ) -> None:
