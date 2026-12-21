@@ -192,10 +192,6 @@ class SecureLogger:
         self._log(level, message, *args, **kwargs)
 
 
-# Global secure logger instance
-secure_logger = SecureLogger("ffbb_data_client")
-
-
 def get_secure_logger(name: str) -> SecureLogger:
     """
     Get a secure logger instance for the specified name.

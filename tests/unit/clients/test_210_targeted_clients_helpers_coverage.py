@@ -200,13 +200,13 @@ class TestTargetedApiFFBBAppClientCoverage(unittest.IsolatedAsyncioTestCase):
         "ffbb_data_client.clients._mixins.getters.http_get_json_async",
         new_callable=AsyncMock,
     )
-    def test_get_directus_item_extracts_nested_data_and_fields(
+    async def test_get_directus_item_extracts_nested_data_and_fields(
         self, mock_get: MagicMock
     ) -> None:
         mock_get.return_value = {"data": {"id": "1", "nom": "Club"}}
         client = self._client()
 
-        result = client._get_directus_item("items", 1, fields=["id", "nom"])
+        result = await client._get_directus_item_async("items", 1, fields=["id", "nom"])
 
         self.assertEqual(result, {"id": "1", "nom": "Club"})
         called_url = mock_get.call_args.args[0]
@@ -217,26 +217,26 @@ class TestTargetedApiFFBBAppClientCoverage(unittest.IsolatedAsyncioTestCase):
         "ffbb_data_client.clients._mixins.getters.http_get_json_async",
         new_callable=AsyncMock,
     )
-    def test_get_directus_item_handles_raw_dict_and_non_dict(
+    async def test_get_directus_item_handles_raw_dict_and_non_dict(
         self, mock_get: MagicMock
     ) -> None:
         client = self._client()
         mock_get.return_value = {"id": "raw"}
-        self.assertIsNone(client._get_directus_item("items", 1))
+        self.assertIsNone(await client._get_directus_item_async("items", 1))
 
         mock_get.return_value = {"data": ["not", "dict"]}
-        self.assertIsNone(client._get_directus_item("items", 1))
+        self.assertIsNone(await client._get_directus_item_async("items", 1))
 
     @patch(
         "ffbb_data_client.clients._mixins.getters.http_get_json_async",
         new_callable=AsyncMock,
     )
-    def test_list_directus_items_extracts_lists_and_defaults_empty(
+    async def test_list_directus_items_extracts_lists_and_defaults_empty(
         self, mock_get: MagicMock
     ) -> None:
         client = self._client()
         mock_get.return_value = {"data": [{"id": 1}]}
-        result = client._list_directus_items(
+        result = await client._list_directus_items_async(
             "items",
             limit=5,
             fields=["id"],
@@ -252,7 +252,7 @@ class TestTargetedApiFFBBAppClientCoverage(unittest.IsolatedAsyncioTestCase):
         self.assertIn("search=abc", called_url)
 
         mock_get.return_value = {"data": {"not": "list"}}
-        self.assertEqual(client._list_directus_items("items"), [])
+        self.assertEqual(await client._list_directus_items_async("items"), [])
 
     @patch(
         "ffbb_data_client.clients._mixins.getters.http_get_json_async",
@@ -286,7 +286,6 @@ class TestTargetedApiFFBBAppClientCoverage(unittest.IsolatedAsyncioTestCase):
     async def test_typed_list_wrappers_convert_raw_items_sync_and_async(self) -> None:
         client = self._client()
         raw = [{"id": 1}, None]
-        client._list_directus_items = MagicMock(return_value=raw)  # type: ignore[method-assign]
         client._list_directus_items_async = AsyncMock(return_value=raw)  # type: ignore[method-assign]
 
         sync_names = [

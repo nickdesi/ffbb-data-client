@@ -37,8 +37,6 @@ from ..utils.retry_utils import (
     make_http_request_with_retry_async,
     parse_retry_after,
 )
-from ..utils.retry_utils import _get_default_async_client as _shared_async_client
-from ..utils.retry_utils import _get_default_client as _shared_sync_client
 from ..utils.retry_utils import close_default_clients as _close_shared_clients
 from ..utils.secure_logging import get_secure_logger
 
@@ -102,29 +100,6 @@ def _sanitize_url(url: str) -> str:
     path = parsed.path or "/"
     query = f"?{parsed.query}" if parsed.query else ""
     return f"{parsed.scheme}://{parsed.netloc}{path}{query}"
-
-
-def _build_timeout(timeout: int | float | TimeoutConfig | None) -> httpx.Timeout:
-    if isinstance(timeout, TimeoutConfig):
-        return httpx.Timeout(
-            timeout.total_timeout,
-            connect=timeout.connect_timeout,
-            read=timeout.read_timeout,
-            write=timeout.read_timeout,
-            pool=timeout.connect_timeout,
-        )
-    value = 20.0 if timeout is None else float(timeout)
-    return httpx.Timeout(value)
-
-
-def _get_default_sync_client(timeout: int | float = 20) -> httpx.Client:
-    # Pool unique partagé (défini dans retry_utils). Le timeout est appliqué
-    # par requête via timeout=..., pas au niveau du client.
-    return _shared_sync_client()
-
-
-async def _get_default_async_client(timeout: int | float = 20) -> httpx.AsyncClient:
-    return await _shared_async_client()
 
 
 def close_default_clients() -> None:

@@ -52,21 +52,6 @@ class GettersMixin:
     # Generic Directus helpers
     # ------------------------------------------------------------------
 
-    def _get_directus_item(
-        self,
-        endpoint: str,
-        id: str | int,
-        fields: list[str] | None = None,
-        cached_session: Client | None = None,
-    ) -> dict[str, Any] | None:
-        from .._helpers import run_async
-
-        return run_async(
-            self._get_directus_item_async(
-                endpoint, id, fields=fields, cached_session=self.async_cached_session
-            )
-        )
-
     async def _get_directus_item_async(
         self,
         endpoint: str,
@@ -94,32 +79,6 @@ class GettersMixin:
             return None
         actual_data = data.get("data") if data and isinstance(data, dict) else data
         return actual_data if isinstance(actual_data, dict) else None
-
-    def _list_directus_items(
-        self,
-        endpoint: str,
-        limit: int = 10,
-        fields: list[str] | None = None,
-        filter_criteria: str | None = None,
-        sort: str | list[str] | None = None,
-        offset: int | None = None,
-        search: str | None = None,
-        cached_session: Client | None = None,
-    ) -> list[dict[str, Any]]:
-        from .._helpers import run_async
-
-        return run_async(
-            self._list_directus_items_async(
-                endpoint,
-                limit=limit,
-                fields=fields,
-                filter_criteria=filter_criteria,
-                sort=sort,
-                offset=offset,
-                search=search,
-                cached_session=self.async_cached_session,
-            )
-        )
 
     async def _list_directus_items_async(
         self,

@@ -35,8 +35,6 @@ dist
 *.egg-info
 .DS_Store
 .env*
-.omc
-.jules
 .agents
 .agent
 graphify-out
