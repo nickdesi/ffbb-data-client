@@ -622,13 +622,14 @@ LOCAL_ORGANISME_LOGO_FALLBACKS: dict[str, str] = {
     # SCABB Saint-Étienne Métropole (ARA0042091) — logo absent dans Meilisearch FFBB
     "200000002678778": "9f5523a8-e19d-50ab-92ab-6540fde505c1",
     "ARA0042091": "9f5523a8-e19d-50ab-92ab-6540fde505c1",
-    # CTC L'Ouest Roannais Basket (ORB) — logo absent dans Directus & Meilisearch FFBB
-    "11053": "687c11e6-5c16-51a9-8c7f-0f9718646aa3",  # VILLEMONTAIS AS
+    # VILLEMONTAIS AS (ARA0042161) — blason officiel 1969, absent dans FFBB
+    "11053": "687c11e6-5c16-51a9-8c7f-0f9718646aa3",
     "ARA0042161": "687c11e6-5c16-51a9-8c7f-0f9718646aa3",
-    "11023": "687c11e6-5c16-51a9-8c7f-0f9718646aa3",  # LENTIGNY US
-    "ARA0042119": "687c11e6-5c16-51a9-8c7f-0f9718646aa3",
-    "11046": "687c11e6-5c16-51a9-8c7f-0f9718646aa3",  # ST JEAN ST MAURICE LES LOUPS
-    "ARA0042151": "687c11e6-5c16-51a9-8c7f-0f9718646aa3",
+    # CTC L'Ouest Roannais Basket (ORB) — logo absent dans FFBB
+    "11023": "0b8e4448-7ae9-5407-8ff9-260df39a18e1",  # LENTIGNY US
+    "ARA0042119": "0b8e4448-7ae9-5407-8ff9-260df39a18e1",
+    "11046": "0b8e4448-7ae9-5407-8ff9-260df39a18e1",  # ST JEAN ST MAURICE LES LOUPS
+    "ARA0042151": "0b8e4448-7ae9-5407-8ff9-260df39a18e1",
 }
 
 

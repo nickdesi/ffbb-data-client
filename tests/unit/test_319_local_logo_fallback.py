@@ -18,6 +18,9 @@ SCABB_LOGO_UUID = LOCAL_ORGANISME_LOGO_FALLBACKS[SCABB_ID]
 ORB_ID = "11053"
 ORB_CODE = "ARA0042161"
 ORB_LOGO_UUID = LOCAL_ORGANISME_LOGO_FALLBACKS[ORB_ID]
+CTC_ORB_ID = "11023"
+CTC_ORB_CODE = "ARA0042119"
+CTC_ORB_LOGO_UUID = LOCAL_ORGANISME_LOGO_FALLBACKS[CTC_ORB_ID]
 
 
 def test_resolve_organisme_logo_id_prefers_official_then_fallback():
@@ -39,9 +42,10 @@ def test_resolve_organisme_logo_id_prefers_official_then_fallback():
         == ORB_LOGO_UUID
     )
     assert (
-        resolve_organisme_logo_id({"id": "11023", "code": "ARA0042119", "logo": None})
-        == ORB_LOGO_UUID
+        resolve_organisme_logo_id({"id": CTC_ORB_ID, "code": CTC_ORB_CODE, "logo": None})
+        == CTC_ORB_LOGO_UUID
     )
+    assert ORB_LOGO_UUID != CTC_ORB_LOGO_UUID
     assert resolve_organisme_logo_id({"id": "999999", "logo": None}) is None
 
 
