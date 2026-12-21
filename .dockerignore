@@ -1,7 +1,6 @@
 # Version control & CI
 .git
 .gitignore
-.gitattributes
 .github
 .pre-commit-config.yaml
 
@@ -43,4 +42,3 @@ prof
 # Non-runtime data
 data/archive
 data/openapi_full.json
-data/type_discovery_raw.json

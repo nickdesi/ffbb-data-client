@@ -1,8 +1,8 @@
 # FFBB Data Client SDK
 
 > ⚠️ **Fichier auto-généré** par `tools/update_agents_md.py` — ne pas modifier manuellement.
-> Dernière mise à jour : ffbb-data-client | SDK total : ~23866 lignes de code
-> (clients: 6575, models: 9825, utils: 3095, helpers: 4371)
+> Dernière mise à jour : ffbb-data-client | SDK total : ~23870 lignes de code
+> (clients: 6534, models: 9825, utils: 3133, helpers: 4378)
 
 ## Langue
 Tous les documents de travail (walkthrough.md, implementation_plan.md) DOIVENT être en français.
@@ -52,7 +52,7 @@ Le SDK résout automatiquement les jetons de sécurité via les variables d'envi
   la décision par vous-même sans attendre la validation explicite de l'utilisateur.
 - **Validation pre-commit systématique (Zéro échec de CI)** : Pour éviter tout échec de build ou de formatage en CI,
   exécutez systématiquement la validation complète locale via `rtk pre-commit run --all-files` avant de pousser
-  tout commit vers origin. Résolvez toutes les alertes (formatage, imports `isort`, typage) localement.
+  tout commit vers origin. Résolvez toutes les alertes (formatage, tri des imports Ruff, typage) localement.
 
 
 ## Karpathy Guidelines (Règles de développement)
@@ -79,13 +79,13 @@ Ces directives inspirées d'Andrej Karpathy visent à éliminer les erreurs de c
 ```
 src/ffbb_data_client/
 ├── __init__.py            # Point d'entrée du SDK, expose FFBBDataClient et FFBBTokens
-├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6575 lignes)
+├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6534 lignes)
 ├── config.py              # Configuration centralisée (URLs, Headers, Endpoints, Facettes)
 ├── data/                  # Ressources et données statiques
-├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈4371 lignes)
+├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈4378 lignes)
 ├── models/                # Modèles de données Pydantic type-safe (≈9825 lignes)
 ├── py.typed               # Marqueur pour la compatibilité avec mypy
-└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈3095 lignes)
+└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈3133 lignes)
 ```
 
 ## Conventions de code

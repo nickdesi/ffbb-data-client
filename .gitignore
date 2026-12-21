@@ -56,7 +56,6 @@ http_cache.sqlite
 http_cache.db
 .claude*
 .hive-mind
-data/type_discovery_raw.json
 prof/
 .agent/
 graphify-out/

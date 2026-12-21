@@ -125,10 +125,6 @@ show_error_codes = true
 module = "dateutil.*"
 ignore_missing_imports = true
 
-[[tool.mypy.overrides]]
-module = "requests_cache.*"
-ignore_missing_imports = true
-
 [tool.pyright]
 pythonVersion = "3.14"
 typeCheckingMode = "standard"

@@ -60,12 +60,6 @@ def extract_method_summaries(filepath: Path) -> dict[str, str]:
     return summaries
 
 
-def count_lines(filepath: Path) -> int:
-    if not filepath.exists():
-        return 0
-    return len(filepath.read_text().splitlines())
-
-
 def count_dir_lines(directory: Path) -> int:
     """Compte récursivement le nombre de lignes de tous les fichiers .py du dossier."""
     total = 0
@@ -156,7 +150,7 @@ Le SDK résout automatiquement les jetons de sécurité via les variables d'envi
   la décision par vous-même sans attendre la validation explicite de l'utilisateur.
 - **Validation pre-commit systématique (Zéro échec de CI)** : Pour éviter tout échec de build ou de formatage en CI,
   exécutez systématiquement la validation complète locale via `rtk pre-commit run --all-files` avant de pousser
-  tout commit vers origin. Résolvez toutes les alertes (formatage, imports `isort`, typage) localement.
+  tout commit vers origin. Résolvez toutes les alertes (formatage, tri des imports Ruff, typage) localement.
 
 
 ## Karpathy Guidelines (Règles de développement)
