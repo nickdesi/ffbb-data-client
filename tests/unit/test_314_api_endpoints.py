@@ -1211,3 +1211,110 @@ async def test_rencontre_429_and_cooldown_fast_fail(monkeypatch: pytest.MonkeyPa
             assert r.status_code == 429
             assert r.headers["retry-after"] == "6"
     client.get_organisme_async.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_club_teams_prioritizes_directus_over_stale_meilisearch(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Régression #79 : avec FFBB_ENABLE_DIRECTUS=1, /club/{id}/teams doit lire Directus
+    en priorité pour renvoyer les nouveaux engagements (ex: Phase 3 jeunes) pas encore
+    réindexés dans Meilisearch, et ne retomber sur Meilisearch qu'en cas d'erreur."""
+    from types import SimpleNamespace
+
+    from ffbb_data_client.server.cache import DEGRADED_CACHE_CONTROL
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    transport = ASGITransport(app=app)
+
+    fresh_directus_org = SimpleNamespace(
+        nom="BC DES COTEAUX DU LYONNAIS",
+        engagements=[
+            SimpleNamespace(
+                id="200000005351233",
+                numeroEquipe="1",
+                idCompetition=SimpleNamespace(
+                    id="200000001", nom="Départementale U11 - Phase 1"
+                ),
+                idPoule=SimpleNamespace(id="200000003056840"),
+            ),
+            SimpleNamespace(
+                id="200000005443861",
+                numeroEquipe="1",
+                idCompetition=SimpleNamespace(
+                    id="200000002", nom="Départementale U9 - Phase 3"
+                ),
+                idPoule=SimpleNamespace(id="200000003071093"),
+            ),
+        ],
+    )
+    stale_meili_org = {
+        "nom": "BC DES COTEAUX DU LYONNAIS",
+        "engagements": [
+            {
+                "id": "200000005351233",
+                "numeroEquipe": "1",
+                "idCompetition": {
+                    "id": "200000001",
+                    "nom": "Départementale U11 - Phase 1",
+                },
+                "idPoule": {"id": "200000003056840"},
+            }
+        ],
+    }
+
+    class FFBBDataClient:
+        get_organisme_async = AsyncMock(return_value=fresh_directus_org)
+
+    client = FFBBDataClient()
+    fake_limiter = MagicMock()
+    fake_limiter.cooldown_remaining.return_value = 0.0
+    meili_mock = AsyncMock(return_value=stale_meili_org)
+
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=client),
+        patch(
+            "ffbb_data_client.server.routers.clubs.get_directus_rate_limiter",
+            return_value=fake_limiter,
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
+            meili_mock,
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/club/11138/teams")
+            assert r.status_code == 200
+            body = r.json()
+            assert body["count"] == 2
+            assert any("Phase 3" in t["competition"] for t in body["teams"])
+    client.get_organisme_async.assert_awaited_once_with(11138)
+    meili_mock.assert_not_awaited()
+
+    # En cas d'échec Directus, bascule propre sur Meilisearch (DEGRADED)
+    class _FailingClient:
+        get_organisme_async = AsyncMock(side_effect=RuntimeError("Directus down"))
+
+    _FailingClient.__name__ = "FFBBDataClient"
+    failing_client = _FailingClient()
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=failing_client),
+        patch(
+            "ffbb_data_client.server.routers.clubs.get_directus_rate_limiter",
+            return_value=fake_limiter,
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
+            meili_mock,
+        ),
+        patch(
+            "ffbb_data_client.server.routers.clubs.discover_sportsregions_club_phase_teams",
+            AsyncMock(return_value=[]),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_fb = await ac.get("/api/v1/club/11138/teams")
+            assert r_fb.status_code == 200
+            assert r_fb.json()["count"] == 1
+            assert r_fb.headers["cache-control"] == DEGRADED_CACHE_CONTROL
+            assert r_fb.headers["x-ffbb-data-source"] == "meilisearch-fallback"

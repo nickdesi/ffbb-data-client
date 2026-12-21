@@ -48,8 +48,10 @@ from ...helpers.scorenco_fallback import (
 from ...utils.rate_limiter import get_directus_rate_limiter
 from ...utils.secure_logging import get_secure_logger
 from ..cache import (
+    DEGRADED_CACHE_CONTROL,
     NOT_FOUND_CACHE_CONTROL,
     TEAMS_CACHE_CONTROL,
+    _club_teams_cache,
     _internal_error,
     _logo_cache,
     _rate_limit_error,
@@ -1941,130 +1943,175 @@ async def get_club_teams(
 ):
     """Retourne la liste des équipes engagées pour un organisme/club."""
     client = get_client()
+    is_real_client = type(client).__name__ == "FFBBDataClient"
     directus_disabled = DataSourcePipeline.is_directus_disabled(client)
 
-    # Fast-path Meilisearch : résolution instantanée (< 40ms, zéro WAF, zéro proxy)
-    try:
+    async def _teams_from_meilisearch() -> dict[str, Any] | None:
         from ...helpers.meilisearch_fallback import organisme_from_meilisearch
 
         org_hit = await organisme_from_meilisearch(organisme_id)
-        if org_hit and (org_hit.get("engagements") or directus_disabled):
-            teams = []
-            for eng in org_hit.get("engagements") or []:
-                comp = eng.get("idCompetition") or {}
-                poule = eng.get("idPoule") or {}
-                teams.append(
-                    {
-                        "engagement_id": str(eng.get("id") or ""),
-                        "team_number": str(eng.get("numeroEquipe") or "1"),
-                        "competition": (
-                            str(comp.get("nom") or "") if isinstance(comp, dict) else ""
-                        ),
-                        "competition_id": (
-                            str(comp.get("id") or "") if isinstance(comp, dict) else ""
-                        ),
-                        "poule_id": (
-                            str(poule.get("id") or "")
-                            if isinstance(poule, dict)
-                            else str(poule or "")
-                        ),
-                    }
-                )
-            try:
-                discovered = await discover_sportsregions_club_phase_teams(
-                    str(org_hit.get("nom", "") or ""), teams
-                )
-                known_pids = {str(t.get("poule_id") or "") for t in teams}
-                for item in discovered:
-                    pid = str(item.get("poule_id") or "")
-                    if pid and pid not in known_pids:
-                        teams.append(item)
-                        known_pids.add(pid)
-            except Exception as e:
-                logger.debug(
-                    "Découverte phases SportsRegions get_club_teams %d: %s",
-                    int(organisme_id),
-                    e,
-                )
-            response.headers["Cache-Control"] = TEAMS_CACHE_CONTROL
-            return {
-                "organisme_id": organisme_id,
-                "nom": org_hit.get("nom", ""),
-                "teams": teams,
-                "count": len(teams),
-            }
-        if directus_disabled:
-            raise HTTPException(
-                status_code=404,
-                detail="Club introuvable.",
-                headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+        if not org_hit:
+            return None
+        teams = []
+        for eng in org_hit.get("engagements") or []:
+            comp = eng.get("idCompetition") or {}
+            poule = eng.get("idPoule") or {}
+            teams.append(
+                {
+                    "engagement_id": str(eng.get("id") or ""),
+                    "team_number": str(eng.get("numeroEquipe") or "1"),
+                    "competition": (
+                        str(comp.get("nom") or "") if isinstance(comp, dict) else ""
+                    ),
+                    "competition_id": (
+                        str(comp.get("id") or "") if isinstance(comp, dict) else ""
+                    ),
+                    "poule_id": (
+                        str(poule.get("id") or "")
+                        if isinstance(poule, dict)
+                        else str(poule or "")
+                    ),
+                }
             )
-    except HTTPException:
-        raise
-    except Exception as e:
+        try:
+            discovered = await discover_sportsregions_club_phase_teams(
+                str(org_hit.get("nom", "") or ""), teams
+            )
+            known_pids = {str(t.get("poule_id") or "") for t in teams}
+            for item in discovered:
+                pid = str(item.get("poule_id") or "")
+                if pid and pid not in known_pids:
+                    teams.append(item)
+                    known_pids.add(pid)
+        except Exception as e:
+            logger.debug(
+                "Découverte phases SportsRegions get_club_teams %d: %s",
+                int(organisme_id),
+                e,
+            )
+        return {
+            "organisme_id": organisme_id,
+            "nom": org_hit.get("nom", ""),
+            "teams": teams,
+            "count": len(teams),
+        }
+
+    async def _load() -> tuple[dict[str, Any], dict[str, str]]:
         if directus_disabled:
+            try:
+                meili_res = await _teams_from_meilisearch()
+            except Exception as e:
+                raise _internal_error(
+                    "Erreur interne lors de la récupération des équipes", e
+                ) from e
+            if meili_res is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Club introuvable.",
+                    headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+                )
+            return meili_res, {"Cache-Control": TEAMS_CACHE_CONTROL}
+
+        # Directus-first (via Cloudflare Worker) pour récupérer les engagements
+        # frais (ex: nouvelles phases jeunes pas encore réindexées dans Meilisearch),
+        # avec repli automatique Meilisearch en cas de cooldown 429 ou d'erreur.
+        if is_real_client:
+            cooldown = get_directus_rate_limiter().cooldown_remaining()
+            if cooldown > 0:
+                try:
+                    fallback = await _teams_from_meilisearch()
+                except Exception:
+                    fallback = None
+                if fallback is not None:
+                    return fallback, {
+                        "Cache-Control": DEGRADED_CACHE_CONTROL,
+                        "X-FFBB-Data-Source": "meilisearch-fallback",
+                    }
+                raise _rate_limit_error(
+                    "Erreur interne lors de la récupération des équipes",
+                    retry_after=cooldown,
+                )
+
+        try:
+            org = await asyncio.wait_for(
+                client.get_organisme_async(organisme_id), timeout=5.0
+            )
+            if not org:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Club introuvable.",
+                    headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+                )
+        except HTTPException:
+            raise
+        except FFBBRateLimitError as e:
+            if is_real_client:
+                try:
+                    fallback = await _teams_from_meilisearch()
+                except Exception:
+                    fallback = None
+                if fallback is not None:
+                    return fallback, {
+                        "Cache-Control": DEGRADED_CACHE_CONTROL,
+                        "X-FFBB-Data-Source": "meilisearch-fallback",
+                    }
+            raise _rate_limit_error(
+                "Erreur interne lors de la récupération des équipes",
+                exc=e,
+                retry_after=e.retry_after,
+            ) from e
+        except Exception as e:
+            if is_real_client:
+                try:
+                    fallback = await _teams_from_meilisearch()
+                except Exception:
+                    fallback = None
+                if fallback is not None:
+                    return fallback, {
+                        "Cache-Control": DEGRADED_CACHE_CONTROL,
+                        "X-FFBB-Data-Source": "meilisearch-fallback",
+                    }
             raise _internal_error(
                 "Erreur interne lors de la récupération des équipes", e
             ) from e
-        logger.debug(
-            "Fast-path Meilisearch get_club_teams %d: %s", int(organisme_id), e
-        )
 
-    if type(client).__name__ == "FFBBDataClient":
-        cooldown = get_directus_rate_limiter().cooldown_remaining()
-        if cooldown > 0:
-            raise _rate_limit_error(
-                "Erreur interne lors de la récupération des équipes",
-                retry_after=cooldown,
+        engagements = getattr(org, "engagements", []) or []
+        teams = []
+        for eng in engagements:
+            comp = getattr(eng, "idCompetition", None)
+            poule = getattr(eng, "idPoule", None)
+            teams.append(
+                {
+                    "engagement_id": str(getattr(eng, "id", "")),
+                    "team_number": getattr(eng, "numeroEquipe", "") or "1",
+                    "competition": getattr(comp, "nom", "") if comp else "",
+                    "competition_id": str(getattr(comp, "id", "")) if comp else "",
+                    "poule_id": (
+                        str(getattr(poule, "id", "")) if poule else str(poule or "")
+                    ),
+                }
             )
 
-    try:
-        org = await asyncio.wait_for(
-            client.get_organisme_async(organisme_id), timeout=5.0
-        )
-        if not org:
-            raise HTTPException(
-                status_code=404,
-                detail="Club introuvable.",
-                headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
-            )
-    except HTTPException:
-        raise
-    except FFBBRateLimitError as e:
-        raise _rate_limit_error(
-            "Erreur interne lors de la récupération des équipes",
-            exc=e,
-            retry_after=e.retry_after,
-        ) from e
-    except Exception as e:
-        raise _internal_error(
-            "Erreur interne lors de la récupération des équipes", e
-        ) from e
-
-    engagements = getattr(org, "engagements", []) or []
-    teams = []
-    for eng in engagements:
-        comp = getattr(eng, "idCompetition", None)
-        poule = getattr(eng, "idPoule", None)
-        teams.append(
+        return (
             {
-                "engagement_id": str(getattr(eng, "id", "")),
-                "team_number": getattr(eng, "numeroEquipe", "") or "1",
-                "competition": getattr(comp, "nom", "") if comp else "",
-                "competition_id": str(getattr(comp, "id", "")) if comp else "",
-                "poule_id": (
-                    str(getattr(poule, "id", "")) if poule else str(poule or "")
-                ),
-            }
+                "organisme_id": organisme_id,
+                "nom": getattr(org, "nom", ""),
+                "teams": teams,
+                "count": len(teams),
+            },
+            {"Cache-Control": TEAMS_CACHE_CONTROL},
         )
 
-    response.headers["Cache-Control"] = TEAMS_CACHE_CONTROL
-    return {
-        "organisme_id": organisme_id,
-        "nom": getattr(org, "nom", ""),
-        "teams": teams,
-        "count": len(teams),
-    }
+    payload, headers = await _club_teams_cache.get_or_load(
+        (id(client), directus_disabled, organisme_id),
+        _load,
+        should_cache=lambda pair: (
+            pair[1].get("Cache-Control") != DEGRADED_CACHE_CONTROL
+        ),
+    )
+    for k, v in headers.items():
+        response.headers[k] = v
+    return payload
 
 
 def _apply_organisme_logo_fallback(result: Any) -> Any:

@@ -239,6 +239,7 @@ _rencontre_detail_cache = AsyncSingleflightCache(maxsize=512, default_ttl=60.0)
 _poule_detail_cache = AsyncSingleflightCache(maxsize=256, default_ttl=120.0)
 _poule_classement_cache = AsyncSingleflightCache(maxsize=256, default_ttl=120.0)
 _competition_detail_cache = AsyncSingleflightCache(maxsize=256, default_ttl=1800.0)
+_club_teams_cache = AsyncSingleflightCache(maxsize=256, default_ttl=600.0)
 _saisons_cache = AsyncSingleflightCache(maxsize=8, default_ttl=3600.0)
 _lives_cache = AsyncSingleflightCache(maxsize=4, default_ttl=15.0)
 
