@@ -45,7 +45,9 @@ def test_resolve_organisme_logo_id_prefers_official_then_fallback():
         == ORB_LOGO_UUID
     )
     assert (
-        resolve_organisme_logo_id({"id": CTC_ORB_ID, "code": CTC_ORB_CODE, "logo": None})
+        resolve_organisme_logo_id(
+            {"id": CTC_ORB_ID, "code": CTC_ORB_CODE, "logo": None}
+        )
         == CTC_ORB_LOGO_UUID
     )
     assert (
