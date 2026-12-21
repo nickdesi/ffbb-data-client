@@ -1,6 +1,16 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.2 (Latest Release)
+## Version 2.5.3 (Latest Release)
+
+### 🛡️ Fraîcheur Directus, Intégrité des Caches & Refactorisation `get_club_matches`
+- **Fraîcheur des engagements `/api/v1/club/{id}/teams` (`#79`)** : lorsque Directus est activé (`FFBB_ENABLE_DIRECTUS=1`), l'endpoint interroge désormais Directus en priorité (cache singleflight 10 min `_club_teams_cache`) avec repli automatique Meilisearch (`DEGRADED_CACHE_CONTROL`) uniquement en cas d'indisponibilité ou de cooldown `429`. Les nouvelles phases (ex. Phase 3) apparaissent immédiatement sans attendre la réindexation Meilisearch.
+- **Zéro cache-poisoning sur les replis dégradés** : `/api/v1/poule/{id}` et `/api/v1/poule/{id}/classement` ne mettent plus en cache les réponses Meilisearch servies en repli lorsque Directus est activé, et les clés de cache de `/api/v1/rencontre/{id}`, `/api/v1/salle/{id}` et `/api/v1/competition/{id}` isolent désormais le mode Directus.
+- **Robustesse `pipeline.py`, `assets.py` & `token_manager.py`** : protection des doubles pannes Directus + Meilisearch dans `DataSourcePipeline.resolve`, ETag basé sur le hash SHA-256 du contenu et vrais codes HTTP `503`/`429` (`Cache-Control: no-store`, `Retry-After`) sur `/api/v1/assets/{asset_id}`, et suppression de la boucle multi-User-Agent inutile en mode proxy Worker dans `TokenManager`.
+- **Maintenabilité serveur (`clubs.py`)** : découpage de `get_club_matches` (852 → 138 lignes) en helpers purs typés et pipelines séparés (Meilisearch, Directus fast-path 1-requête, Directus N+1), sans changement de contrat HTTP.
+
+---
+
+## Version 2.5.2
 
 ### ⚡ Performance, Singleflight & Robustesse Directus / Worker Edge Cache
 - **Caches singleflight mutualisés (`AsyncSingleflightCache`)** : ajout d'un cache LRU borné avec dédoublonnage concurrent isolé par `asyncio.shield` sur `/api/v1/salle/{id}`, `/api/v1/rencontre/{id}`, `/api/v1/poule/{id}`, `/api/v1/poule/{id}/classement`, `/api/v1/competition/{id}`, `/api/v1/saisons` et `/api/v1/lives` (sans jamais cacher les réponses dégradées).

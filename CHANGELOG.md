@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.3] - 2026-12-22
+
+### Fixed
+- **Fraîcheur `/api/v1/club/{id}/teams` (`clubs.py`, #79)** : interrogation prioritaire de Directus lorsque `FFBB_ENABLE_DIRECTUS=1` (avec cache singleflight 10 min `_club_teams_cache` et repli Meilisearch `DEGRADED_CACHE_CONTROL` en cas de cooldown `429` ou panne Directus), évitant de masquer les engagements récents (ex. Phase 3) absents de l'index Meilisearch.
+- **Anti cache-poisoning sur les poules (`poules.py`)** : les replis Meilisearch déclenchés lors d'une panne ou d'un cooldown Directus sur `/api/v1/poule/{id}` et `/api/v1/poule/{id}/classement` ne sont plus mis en cache dans `_poule_detail_cache` / `_poule_classement_cache` et renvoient désormais `DEGRADED_CACHE_CONTROL`.
+- **Double panne `DataSourcePipeline.resolve` (`pipeline.py`)** : protection par `try/except` du repli `meilisearch_fn()` dans la branche `except Exception`, garantissant une erreur HTTP 500 formatée via `_internal_error` au lieu d'une exception brute.
+- **Assets & ETag (`assets.py`)** :
+  - ETag calculé sur le hash SHA-256 des octets (`"{uuid}-{sha256[:12]}"`) et `Cache-Control: public, max-age=86400, stale-while-revalidate=604800` pour éviter les `304` périmés lors d'un remplacement de logo.
+  - Les erreurs amont transitoires renvoient désormais `HTTP 503` (`Cache-Control: no-store`) et les rate-limits/cooldowns `HTTP 429` (`Retry-After`, `Cache-Control: no-store`) au lieu d'un faux `404`.
+- **Isolation des clés de cache (`rencontres.py`, `poules.py`)** : inclusion de `DataSourcePipeline.is_directus_disabled(client)` dans les clés de cache de `/api/v1/rencontre/{id}`, `/api/v1/salle/{id}` et `/api/v1/competition/{id}`.
+- **Mode proxy `TokenManager` (`token_manager.py`)** : limitation à un seul User-Agent en mode Worker Cloudflare pour éviter de multiplier les tentatives en cas de `502`/`504`.
+- **CI (`mypy` & CodeQL)** : résolution des alertes de typage et CodeQL sur la suite de tests.
+
+### Refactored
+- **Découpage modulaire de `get_club_matches` (`clubs.py`)** : réduction de la fonction de 852 lignes à 138 lignes d'orchestration lisible, avec extraction de helpers purs typés (`_parse_match_time`, `_parse_team_metadata`, `_build_match_card_dict`, `_build_club_matches_response`) et de pipelines dédiés (`_get_club_matches_meilisearch`, `_try_directus_fastpath_matches`, `_collect_directus_candidate_matches`, `_build_directus_n_plus_1_match_cards`).
+
+### Docs
+- Ajout du tableau de performances et résilience dans `README.md`.
+
 ## [2.5.2] - 2026-12-21
 
 ### Performance & Resilience
