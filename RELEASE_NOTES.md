@@ -1,6 +1,16 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.1 (Latest Release)
+## Version 2.5.2 (Latest Release)
+
+### ⚡ Performance, Singleflight & Robustesse Directus / Worker Edge Cache
+- **Caches singleflight mutualisés (`AsyncSingleflightCache`)** : ajout d'un cache LRU borné avec dédoublonnage concurrent isolé par `asyncio.shield` sur `/api/v1/salle/{id}`, `/api/v1/rencontre/{id}`, `/api/v1/poule/{id}`, `/api/v1/poule/{id}/classement`, `/api/v1/competition/{id}`, `/api/v1/saisons` et `/api/v1/lives` (sans jamais cacher les réponses dégradées).
+- **Salles & Logos optimisés** : anti-stampede singleflight sur `resolve_exact_salle_address_async`, résolution parallèle salle + logo adversaire dans `get_club_matches`, et support `ETag` / `304 Not Modified` + singleflight + cache 512 logos sur `/api/v1/assets/{asset_id}`.
+- **Relais Cloudflare Worker (`ffbb-directus-proxy`)** : timeout amont `12s` (`504`/`502` JSON propre) et cache Edge Cloudflare différencié par route (`/assets/` 24h, salles/saisons/compétitions 10 min, `/items/` 60s, `/json/lives*` 15s, jamais sur `403`/`429`/`5xx`).
+- **Durcissement transport SDK** : correction du contournement du disjoncteur WAF, correction de la fuite de sémaphore dans `DirectusRateLimiter` sur annulation, verrouillage strict de `TokenManager` en mode proxy Worker, refresh de token async non-bloquant, compression `GZipMiddleware` et sondes `/health/ready` en parallèle.
+
+---
+
+## Version 2.5.1
 
 ### 🛡️ Résilience HTTP 429 adaptative (AIMD & Fast-Fail) et correctifs logos locaux
 - **Régulation adaptative HTTP `429`** : `DirectusRateLimiter` applique désormais un cooldown exponentiel avec jitter (`3,5 s → 60 s`) et une réduction/remontée progressive du débit effectif (AIMD), en respectant l'en-tête `Retry-After` (numérique ou HTTP-date RFC 9110, plafonné à `120 s`).

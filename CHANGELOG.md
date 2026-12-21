@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-21
+
+### Performance & Resilience
+- **Singleflight & caches TTL mutualisés (`cache.py`, `rencontres.py`, `poules.py`, `search.py`)** :
+  - Introduction d'`AsyncSingleflightCache` (cache LRU borné + coalescing singleflight par event loop protégé par `asyncio.shield`) sur `/api/v1/salle/{id}`, `/api/v1/rencontre/{id}`, `/api/v1/poule/{id}`, `/api/v1/poule/{id}/classement`, `/api/v1/competition/{id}`, `/api/v1/saisons` et `/api/v1/lives`.
+  - Exclusion stricte des réponses dégradées (`degraded` / `DEGRADED_CACHE_CONTROL`) du cache mémoire pour garantir une auto-guérison immédiate.
+  - Isolation des annulations client (`asyncio.shield`) sur `_org_inflight` et `_search_inflight`.
+- **Salles, Logos & Assets (`clubs.py`, `assets.py`)** :
+  - Anti-stampede singleflight sur `resolve_exact_salle_address_async` avec fast-fail Meilisearch en cas de cooldown/erreur Directus, et résolution concurrente salle + logo adversaire dans `build_match_card`.
+  - `/api/v1/assets/{asset_id}` : singleflight anti-doublon sur téléchargement Directus, support `ETag` / `304 Not Modified`, fast-fail sur cooldown Directus, cache RAM thread-safe porté à 512 logos.
+- **Serveur HTTP & Monitoring (`middleware.py`, `ops.py`)** :
+  - Ajout de `GZipMiddleware(minimum_size=1000)` pour compresser les gros payloads JSON.
+  - Parallélisation des sondes Directus & Meilisearch dans `/health/ready` et lecture thread-safe des métriques de cache.
+- **Cloudflare Worker (`workers/ffbb-directus-proxy/worker.js`)** :
+  - Timeout amont (`AbortSignal.timeout(12000)`) avec retour propre `504`/`502` et cache Edge Cloudflare différencié par route (`/assets/` 24h, salles/saisons/compétitions 10 min, autres `/items/` 60s, lives 15s, 0s sur 403/429/5xx).
+
+### Fixed
+- **Disjoncteur WAF & TokenManager (`retry_utils.py`, `http_requests_utils.py`, `token_manager.py`)** :
+  - Marquage `x-ffbb-waf-circuit: open` sur les 403 synthétiques du circuit ouvert pour empêcher le contournement par la boucle `FALLBACK_USER_AGENTS`.
+  - Verrouillage strict de `TokenManager` en mode proxy/Worker (aucun repli vers `api.ffbb.com`/`bo.ffbb.com` ni `probe_ffbb_web_origins`).
+  - Refresh de token asynchrone non-bloquant (`asyncio.to_thread` + verrou par event loop) dans `http_get_async`/`http_post_async`.
+- **DirectusRateLimiter (`rate_limiter.py`)** : libération garantie du sémaphore en cas d'annulation (`CancelledError`/timeout) dans `acquire()`/`acquire_sync()`, et primitives `asyncio` isolées par event loop.
+- **Fast-fail Directus sur les poules (`poules.py`)** : bascule immédiate sur Meilisearch/archive pendant un cooldown 429 au lieu d'attendre le timeout de 6 s.
+
+### Refactor & Docs
+- Nettoyage de code mort, mise à jour de la documentation (`README.md`, `AGENTS.md`).
+
 ## [2.5.1] - 2026-12-21
 
 ### Fixed
