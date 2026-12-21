@@ -256,6 +256,7 @@ async def test_asset_endpoint_etag_304_and_singleflight(
     monkeypatch: pytest.MonkeyPatch,
 ):
     import asyncio
+    from unittest.mock import AsyncMock
 
     from starlette.requests import Request as StarletteRequest
 
@@ -266,8 +267,6 @@ async def test_asset_endpoint_etag_304_and_singleflight(
     monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
     monkeypatch.setattr(assets_router, "_load_local_logo", lambda _cid: None)
 
-    calls = 0
-
     class _FakeApiClient:
         headers = {"user-agent": "FFBB/test"}
         async_cached_session = None
@@ -276,8 +275,6 @@ async def test_asset_endpoint_etag_304_and_singleflight(
         api_ffbb_client = _FakeApiClient()
 
     async def _fake_http_get_async(url: str, headers: dict, cached_session=None):
-        nonlocal calls
-        calls += 1
         await asyncio.sleep(0.03)
         return Response(
             200,
@@ -286,10 +283,11 @@ async def test_asset_endpoint_etag_304_and_singleflight(
             request=Request("GET", url),
         )
 
+    fake_get = AsyncMock(side_effect=_fake_http_get_async)
     monkeypatch.setattr(assets_router, "get_client", lambda: _FakeClient())
     monkeypatch.setattr(
         "ffbb_data_client.helpers.http_requests_utils.http_get_async",
-        _fake_http_get_async,
+        fake_get,
     )
 
     def _make_req(if_none_match: str | None = None) -> StarletteRequest:
@@ -303,7 +301,7 @@ async def test_asset_endpoint_etag_304_and_singleflight(
     resps = await asyncio.gather(
         *(assets_router.get_asset(_make_req(), asset_id=asset_uuid) for _ in range(5))
     )
-    assert calls == 1
+    assert fake_get.await_count == 1
     assert all(r.status_code == 200 and r.body == b"WEBP_BYTES" for r in resps)
     etag = resps[0].headers["ETag"]
     assert etag == f'"{asset_uuid}"'
@@ -314,4 +312,4 @@ async def test_asset_endpoint_etag_304_and_singleflight(
     )
     assert resp_304.status_code == 304
     assert resp_304.body == b""
-    assert calls == 1
+    fake_get.assert_awaited_once()

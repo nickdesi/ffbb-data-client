@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -205,7 +205,7 @@ class AsyncSingleflightCache:
         inflight_key = (id(asyncio.get_running_loop()), key)
         existing = self._inflight.get(inflight_key)
         if existing is not None and not existing.done():
-            return await asyncio.shield(existing)
+            return cast(_T, await asyncio.shield(existing))
 
         async def _run() -> _T:
             value = await loader()
