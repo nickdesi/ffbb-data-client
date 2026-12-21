@@ -637,20 +637,36 @@ LOCAL_ORGANISME_LOGO_FALLBACKS: dict[str, str] = {
 
 
 def resolve_organisme_logo_id(org: Any) -> str | None:
-    """Extrait l'UUID de logo d'un organisme ou applique le repli local data/logos."""
-    if not isinstance(org, dict):
+    """Extrait l'UUID de logo d'un organisme (dict ou modèle) ou applique le repli local data/logos."""
+    if org is None:
         return None
-    raw_logo = org.get("logo")
+    if isinstance(org, dict):
+        raw_logo = org.get("logo")
+        org_id = org.get("id")
+        org_code = org.get("code")
+    else:
+        raw_logo = getattr(org, "logo", None)
+        org_id = getattr(org, "id", None)
+        org_code = getattr(org, "code", None)
+
     if isinstance(raw_logo, dict):
         logo_id = str(raw_logo.get("id") or "").strip()
         if logo_id:
             return logo_id
     elif isinstance(raw_logo, str) and raw_logo.strip():
         return raw_logo.strip()
-    for key in (org.get("id"), org.get("code")):
-        k = str(key or "").strip()
-        if k and k in LOCAL_ORGANISME_LOGO_FALLBACKS:
-            return LOCAL_ORGANISME_LOGO_FALLBACKS[k]
+    elif raw_logo is not None:
+        raw_logo_id = getattr(raw_logo, "id", None)
+        if isinstance(raw_logo_id, (str, int)):
+            logo_id = str(raw_logo_id).strip()
+            if logo_id:
+                return logo_id
+
+    for key in (org_id, org_code):
+        if isinstance(key, (str, int)):
+            k = str(key).strip()
+            if k and k in LOCAL_ORGANISME_LOGO_FALLBACKS:
+                return LOCAL_ORGANISME_LOGO_FALLBACKS[k]
     return None
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import dataclasses
 import os
 import re
 from datetime import date, datetime
@@ -1302,11 +1304,8 @@ async def get_club_matches(
         raise _internal_error("Erreur FFBB", e) from e
 
     club_name = getattr(org, "nom", "") or "Club"
-    club_logo_url = None
-    if getattr(org, "logo", None):
-        logo_id = getattr(org.logo, "id", None) or org.logo
-        if logo_id:
-            club_logo_url = f"/api/v1/assets/{logo_id}"
+    logo_id = resolve_organisme_logo_id(org)
+    club_logo_url = f"/api/v1/assets/{logo_id}" if logo_id else None
 
     engagements = getattr(org, "engagements", []) or []
     _poule_name_cache: dict[str, str] = {}
@@ -1769,10 +1768,9 @@ async def get_club_matches(
             else:
                 try:
                     opp_org = await get_cached_organisme_async(client, opp_org_id)
-                    if opp_org and getattr(opp_org, "logo", None):
-                        opp_logo_id = getattr(opp_org.logo, "id", None) or opp_org.logo
-                        if opp_logo_id:
-                            opponent_logo = f"/api/v1/assets/{opp_logo_id}"
+                    opp_logo_id = resolve_organisme_logo_id(opp_org)
+                    if opp_logo_id:
+                        opponent_logo = f"/api/v1/assets/{opp_logo_id}"
                     _logo_cache[s_opp_org] = opponent_logo
                 except Exception:
                     _logo_cache[s_opp_org] = None
@@ -2001,6 +1999,40 @@ async def get_club_teams(
     }
 
 
+def _apply_organisme_logo_fallback(result: Any) -> Any:
+    """Injecte le logo local data/logos si l'organisme (dict, dataclass ou modèle) n'en possède pas."""
+    if result is None:
+        return None
+    if isinstance(result, dict):
+        if result.get("logo"):
+            return result
+        fallback_logo_id = resolve_organisme_logo_id(result)
+        if fallback_logo_id:
+            updated = dict(result)
+            updated["logo"] = {"id": fallback_logo_id}
+            return updated
+        return result
+    if getattr(result, "logo", None):
+        return result
+    fallback_logo_id = resolve_organisme_logo_id(result)
+    if not fallback_logo_id:
+        return result
+    if dataclasses.is_dataclass(result) and not isinstance(result, type):
+        logo_cls = getattr(type(result), "LogoModel", None)
+        logo_value: Any = (
+            logo_cls(id=fallback_logo_id, gradient_color="")
+            if logo_cls is not None
+            else {"id": fallback_logo_id}
+        )
+        return dataclasses.replace(result, logo=logo_value)
+    model_copy = getattr(result, "model_copy", None)
+    if callable(model_copy):
+        return model_copy(update={"logo": {"id": fallback_logo_id}})
+    copied = copy.copy(result)
+    setattr(copied, "logo", {"id": fallback_logo_id})
+    return copied
+
+
 @router.get(
     "/api/v1/club/{organisme_id}",
     operation_id="getClubDetails",
@@ -2028,9 +2060,4 @@ async def get_club_details(
         cache_control=TEAMS_CACHE_CONTROL,
         response=response,
     )
-    if isinstance(result, dict) and not result.get("logo"):
-        fallback_logo_id = resolve_organisme_logo_id(result)
-        if fallback_logo_id:
-            result = dict(result)
-            result["logo"] = {"id": fallback_logo_id}
-    return result
+    return _apply_organisme_logo_fallback(result)

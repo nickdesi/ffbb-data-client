@@ -182,3 +182,63 @@ async def test_national_logos_sync_extracts_safe_files_and_uses_etag(
     )
     assert res2 == {"status": "not_modified"}
     assert seen_headers[-1].get("If-None-Match") == '"etag-v1"'
+
+
+def test_resolve_organisme_logo_id_supports_dataclass_model():
+    from ffbb_data_client.models.get_organisme_response import GetOrganismeResponse
+
+    org_no_logo = GetOrganismeResponse(
+        id=ORB_ID,
+        nom="VILLEMONTAIS AS",
+        code=ORB_CODE,
+        telephone="",
+        adresse="",
+        mail="",
+        logo=None,
+    )
+    assert resolve_organisme_logo_id(org_no_logo) == ORB_LOGO_UUID
+
+    org_with_logo = GetOrganismeResponse(
+        id=ORB_ID,
+        nom="VILLEMONTAIS AS",
+        code=ORB_CODE,
+        telephone="",
+        adresse="",
+        mail="",
+        logo=GetOrganismeResponse.LogoModel(
+            id="official-uuid", gradient_color="#ffffff"
+        ),
+    )
+    assert resolve_organisme_logo_id(org_with_logo) == "official-uuid"
+
+
+@pytest.mark.asyncio
+async def test_get_club_details_applies_logo_fallback_on_directus_dataclass():
+    from ffbb_data_client.models.get_organisme_response import GetOrganismeResponse
+
+    org_no_logo = GetOrganismeResponse(
+        id=ORB_ID,
+        nom="VILLEMONTAIS AS",
+        code=ORB_CODE,
+        telephone="",
+        adresse="",
+        mail="",
+        logo=None,
+    )
+    fake_client = AsyncMock()
+    fake_client.get_organisme_async = AsyncMock(return_value=org_no_logo)
+
+    transport = ASGITransport(app=app)
+    with patch(
+        "ffbb_data_client.server.routers.clubs.get_client",
+        return_value=fake_client,
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.get(f"/api/v1/club/{ORB_ID}")
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["id"] == ORB_ID
+    assert payload["logo"] == {"id": ORB_LOGO_UUID, "gradient_color": ""}
+    # Ensure original dataclass instance was not mutated in place
+    assert org_no_logo.logo is None
