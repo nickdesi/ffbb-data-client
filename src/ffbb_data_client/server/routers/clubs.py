@@ -2019,7 +2019,7 @@ async def get_club_details(
 ):
     """Retourne les informations détaillées d'un club (nom, contacts, adresse, engagements)."""
     client = get_client()
-    return await DataSourcePipeline.resolve(
+    result = await DataSourcePipeline.resolve(
         client,
         meilisearch_fn=lambda: organisme_from_meilisearch(organisme_id),
         directus_fn=lambda: client.get_organisme_async(organisme_id),
@@ -2028,3 +2028,9 @@ async def get_club_details(
         cache_control=TEAMS_CACHE_CONTROL,
         response=response,
     )
+    if isinstance(result, dict) and not result.get("logo"):
+        fallback_logo_id = resolve_organisme_logo_id(result)
+        if fallback_logo_id:
+            result = dict(result)
+            result["logo"] = {"id": fallback_logo_id}
+    return result
