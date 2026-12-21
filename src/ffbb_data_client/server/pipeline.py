@@ -111,7 +111,10 @@ class DataSourcePipeline:
             ) from exc
         except Exception as exc:
             if is_real_client:
-                fallback = await meilisearch_fn()
+                try:
+                    fallback = await meilisearch_fn()
+                except Exception:
+                    fallback = None
                 if fallback is not None:
                     _apply_headers(cache_override=DEGRADED_CACHE_CONTROL)
                     return fallback

@@ -1064,6 +1064,792 @@ def _filter_club_matches(
     return matches_list
 
 
+_DIRECTUS_FASTPATH_RENCONTRES_FIELDS: list[str] = [
+    "id",
+    "date_rencontre",
+    "horaire",
+    "nomEquipe1",
+    "nomEquipe2",
+    "numeroJournee",
+    "resultatEquipe1",
+    "resultatEquipe2",
+    "joue",
+    "url_competition",
+    "competitionId.id",
+    "competitionId.nom",
+    "idPoule.id",
+    "idPoule.nom",
+    "idOrganismeEquipe1.id",
+    "idOrganismeEquipe1.logo.id",
+    "idOrganismeEquipe2.id",
+    "idOrganismeEquipe2.logo.id",
+    "salle.id",
+    "salle.libelle",
+    "salle.adresse",
+    "salle.commune.codePostal",
+    "salle.commune.libelle",
+]
+
+
+def _in_date_range(d: date, date_from: date | None, date_to: date | None) -> bool:
+    return (date_from is None or d >= date_from) and (date_to is None or d <= date_to)
+
+
+def _parse_match_time(horaire: str, date_raw: str) -> str:
+    """Extrait l'heure HH:MM depuis un champ horaire FFBB ou une date ISO/SQL."""
+    cleaned_horaire = horaire.strip()
+    if cleaned_horaire and cleaned_horaire not in ("0", "00:00", "00h00"):
+        h_clean = re.sub(r"[hH:]", "", cleaned_horaire).strip()
+        if len(h_clean) == 4:
+            return f"{h_clean[:2]}:{h_clean[2:]}"
+        if len(h_clean) == 2:
+            return f"{h_clean}:00"
+    if "T" in date_raw and len(date_raw) >= 16:
+        time_part = date_raw[11:16]
+        if time_part != "00:00":
+            return time_part
+    if " " in date_raw:
+        time_part = date_raw.split(" ")[1][:5]
+        if ":" in time_part and time_part not in ("00:00", "00:00:00"):
+            return time_part
+    return ""
+
+
+def _parse_team_metadata(local_team_raw: str, comp_nom: str) -> tuple[str, str, int]:
+    """Déduit (catégorie, sexe, numéro d'équipe) à partir du libellé et de la compétition."""
+    combined = f"{local_team_raw} {comp_nom}".strip()
+    parsed_cat = parse_categorie(combined)
+    team_category = parsed_cat.categorie or "SENIOR"
+    team_gender = parsed_cat.sexe or "M"
+    if "MIXTE" in combined.upper():
+        team_gender = "MIXTE"
+    m_num = re.search(r"[- ](\d+)$", (local_team_raw or "").strip())
+    team_num = (
+        int(m_num.group(1))
+        if m_num
+        else (parsed_cat.numero_equipe if parsed_cat.numero_equipe else 1)
+    )
+    return team_category, team_gender, team_num
+
+
+def _build_match_card_dict(
+    *,
+    match_id: str,
+    team_label: str,
+    team_gender: str,
+    team_category: str,
+    team_num: int,
+    opponent: str,
+    date_iso: str,
+    time_str: str,
+    location: str,
+    is_home: bool,
+    competition: str,
+    poule_nom: str,
+    poule_id: str,
+    round_num: Any,
+    is_played: bool,
+    res1: Any,
+    res2: Any,
+    competition_url: str,
+    club_logo_url: str | None,
+    opponent_logo: str | None,
+) -> dict[str, Any]:
+    """Construit le dictionnaire canonique d'une carte de match club."""
+    card: dict[str, Any] = {
+        "ffbbMatchId": match_id,
+        "team": team_label,
+        "sexe": team_gender,
+        "categorie": team_category,
+        "numeroEquipe": team_num,
+        "opponent": opponent,
+        "date": format_french_date(date_iso),
+        "dateISO": date_iso,
+        "time": time_str,
+        "location": location,
+        "isHome": is_home,
+        "competition": competition,
+        "poule": poule_nom,
+        "pouleId": poule_id,
+        "round": round_num,
+        "isPlayed": is_played,
+        "scoreLocal": res1 if is_home else res2,
+        "scoreOpponent": res2 if is_home else res1,
+        "scoreEquipe1": res1,
+        "scoreEquipe2": res2,
+        "competitionUrl": competition_url,
+        "teamLogo": club_logo_url,
+    }
+    if opponent_logo:
+        card["opponentLogo"] = opponent_logo
+    return card
+
+
+def _build_club_matches_response(
+    response: Response,
+    organisme_id: int,
+    club_name: str,
+    matches_list: list[dict[str, Any]],
+    *,
+    offset: int,
+    limit: int | None,
+) -> dict[str, Any]:
+    """Applique le Cache-Control et formate la réponse paginée de `/matches`."""
+    response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
+    total_count = len(matches_list)
+    paged_matches = (
+        matches_list[offset : offset + limit]
+        if limit is not None
+        else matches_list[offset:]
+    )
+    return {
+        "organisme_id": organisme_id,
+        "club": club_name,
+        "matches": paged_matches,
+        "count": len(paged_matches),
+        "total": total_count,
+        "pagination": {
+            "total": total_count,
+            "limit": limit if limit is not None else total_count,
+            "offset": offset,
+            "has_more": (offset + len(paged_matches)) < total_count,
+        },
+    }
+
+
+async def _get_club_matches_meilisearch(
+    response: Response,
+    organisme_id: int,
+    *,
+    team: str | None,
+    limit: int | None,
+    offset: int,
+    date_from: date | None,
+    date_to: date | None,
+) -> dict[str, Any]:
+    """Pipeline Meilisearch + SportsRegions + Archive SQLite + Score'n'co (mode sans Directus)."""
+    org_hit = await organisme_from_meilisearch(organisme_id)
+    if not org_hit:
+        raise HTTPException(status_code=404, detail=f"Club {organisme_id} introuvable.")
+    club_name = str(org_hit.get("nom", "") or "Club")
+    raw_logo = org_hit.get("logo")
+    logo_id = raw_logo.get("id") if isinstance(raw_logo, dict) else raw_logo
+    club_logo_url = f"/api/v1/assets/{logo_id}" if logo_id else None
+    club_code = str(org_hit.get("code", "") or "")
+    commune_obj = org_hit.get("commune")
+    postal_code = (
+        str(commune_obj.get("codePostal") or "")
+        if isinstance(commune_obj, dict)
+        else ""
+    )
+
+    # Sans filtre de dates, on garde la fenêtre passée du contrat (J-14) mais on étend
+    # l'horizon à la fin de la saison : Score'n'co publie les horaires validés bien avant
+    # l'entrée des rencontres dans la fenêtre glissante Meilisearch (~J+7).
+    default_ds, default_de = scorenco_club_window()
+    sc_ds = f"{date_from.isoformat()}T00:00:00Z" if date_from else default_ds
+    sc_de = f"{date_to.isoformat()}T23:59:59Z" if date_to else default_de
+    sc_poule_ids = [
+        str((e.get("idPoule") or {}).get("id") or "")
+        for e in (org_hit.get("engagements") or [])
+        if isinstance(e, dict)
+    ]
+    sc_poule_ids = [p for p in dict.fromkeys(sc_poule_ids) if p]
+
+    matches_list: list[dict[str, Any]] = []
+    sc_events: list[dict[str, Any]] = []
+    if club_code:
+        meili_task = club_rencontres_from_meilisearch(club_code)
+        sc_task = fetch_scorenco_club_events(
+            club_name,
+            postal_code=postal_code,
+            date_start=sc_ds,
+            date_end=sc_de,
+            poule_ids=sc_poule_ids,
+        )
+        gather_res = await asyncio.gather(meili_task, sc_task, return_exceptions=True)
+        meili_res: Any = gather_res[0]
+        sc_res: Any = gather_res[1]
+        if isinstance(meili_res, Exception):
+            logger.warning("Meilisearch rencontres échoué: %s", meili_res)
+        elif isinstance(meili_res, list):
+            matches_list.extend(
+                _meili_hit_to_match_card(hm, club_code, club_logo_url)
+                for hm in meili_res
+            )
+        if isinstance(sc_res, list):
+            sc_events = sc_res
+    else:
+        sc_events = await fetch_scorenco_club_events(
+            club_name,
+            postal_code=postal_code,
+            date_start=sc_ds,
+            date_end=sc_de,
+            poule_ids=sc_poule_ids,
+        )
+
+    if not sc_events and matches_list:
+        first_m = next((m for m in matches_list if m.get("pouleId")), None)
+        if first_m:
+            sc_events = await fetch_scorenco_club_events(
+                club_name,
+                postal_code=postal_code,
+                sample_poule_id=str(first_m.get("pouleId") or ""),
+                sample_team_name=str(first_m.get("team") or ""),
+                date_start=sc_ds,
+                date_end=sc_de,
+                poule_ids=sc_poule_ids,
+            )
+
+    # Découvre les poules de phases ultérieures (ex. Phase 3) absentes de Meilisearch
+    # via la passerelle SportsRegions pour ne pas manquer les matchs à venir.
+    discovered_pids: list[str] = []
+    discovered_teams: list[dict[str, Any]] = []
+    eng_teams: list[dict[str, Any]] = []
+    try:
+        eng_teams = [
+            {
+                "competition": str((e.get("idCompetition") or {}).get("nom") or "")
+                if isinstance(e.get("idCompetition"), dict)
+                else "",
+                "competition_id": str((e.get("idCompetition") or {}).get("id") or "")
+                if isinstance(e.get("idCompetition"), dict)
+                else "",
+                "poule_id": str((e.get("idPoule") or {}).get("id") or "")
+                if isinstance(e.get("idPoule"), dict)
+                else str(e.get("idPoule") or ""),
+                "poule_nom": str((e.get("idPoule") or {}).get("nom") or "")
+                if isinstance(e.get("idPoule"), dict)
+                else "",
+            }
+            for e in (org_hit.get("engagements") or [])
+            if isinstance(e, dict)
+        ]
+        discovered_teams = await discover_sportsregions_club_phase_teams(
+            club_name, eng_teams
+        )
+        discovered_pids = [
+            str(t.get("poule_id") or "")
+            for t in discovered_teams
+            if isinstance(t, dict) and t.get("poule_id")
+        ]
+    except Exception as e:
+        logger.debug("Découverte phases SportsRegions %d: %s", int(organisme_id), e)
+
+    poule_meta_seed: dict[str, dict[str, str]] = {}
+    for meta_item in eng_teams + discovered_teams:
+        if not isinstance(meta_item, dict):
+            continue
+        mpid = str(meta_item.get("poule_id") or "").strip()
+        if not mpid:
+            continue
+        entry = poule_meta_seed.setdefault(
+            mpid, {"competition": "", "poule": "", "competitionUrl": ""}
+        )
+        comp_val = str(meta_item.get("competition") or "").strip()
+        poule_val = str(
+            meta_item.get("poule_nom") or meta_item.get("poule") or ""
+        ).strip()
+        if comp_val and not entry["competition"]:
+            entry["competition"] = comp_val
+        if poule_val and not entry["poule"]:
+            entry["poule"] = poule_val
+
+    # Compléter hors fenêtre Meilisearch avec les sources officielles FFBB
+    # (SportsRegions + archive SQLite officielle) AVANT Score'n'co pour que
+    # les noms d'équipes FFBB fassent toujours foi.
+    active_pids = list(
+        dict.fromkeys(
+            [str(m.get("pouleId") or "") for m in matches_list if m.get("pouleId")]
+            + discovered_pids
+            + [
+                extract_poule_id_from_fede_url(
+                    (ev.get("competition") or {}).get("fede_url")
+                    if isinstance(ev.get("competition"), dict)
+                    else None
+                )
+                for ev in sc_events
+                if isinstance(ev, dict)
+            ]
+        )
+    )
+    active_pids = [p for p in active_pids if p]
+    if active_pids:
+        sr_results = await asyncio.gather(
+            *(fetch_sportsregions_poule_rencontres(p) for p in active_pids),
+            return_exceptions=True,
+        )
+        poule_rows_by_pid: dict[str, list[dict[str, Any]]] = {}
+        for active_pid, sr_res in zip(active_pids, sr_results, strict=False):
+            rows: list[dict[str, Any]] = []
+            if isinstance(sr_res, list):
+                rows.extend(sr_res)
+            rows.extend(load_archived_rencontres(active_pid))
+            if rows:
+                poule_rows_by_pid[active_pid] = rows
+        _merge_official_poule_rencontres_to_club(
+            matches_list,
+            poule_rows_by_pid,
+            club_name,
+            club_logo_url,
+            sc_ds[:10],
+            sc_de[:10],
+            organisme_id=organisme_id,
+            poule_meta_seed=poule_meta_seed,
+        )
+
+    sc_enriched = _merge_scorenco_club_events(
+        matches_list, sc_events, club_name, club_logo_url
+    )
+
+    if sc_enriched and matches_list:
+        response.headers["X-FFBB-Data-Source"] = "meilisearch+scorenco"
+    elif matches_list:
+        response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
+    matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
+    return _build_club_matches_response(
+        response,
+        organisme_id,
+        club_name,
+        matches_list,
+        offset=offset,
+        limit=limit,
+    )
+
+
+async def _try_directus_fastpath_matches(
+    client: Any,
+    organisme_id: int,
+    club_name: str,
+    club_logo_url: str | None,
+    *,
+    team: str | None,
+    date_from: date | None,
+    date_to: date | None,
+) -> list[dict[str, Any]] | None:
+    """Fast-path Directus en 1 requête avec jointures. Retourne None si indisponible."""
+    raw_api_client: Any = getattr(client, "api_ffbb_client", None)
+    if type(raw_api_client).__name__ != "ApiFFBBAppClient":
+        return None
+
+    has_date_filter = date_from is not None or date_to is not None
+    try:
+        import json as _json
+
+        filter_str = _json.dumps(
+            {
+                "_and": [
+                    {"saison": {"_eq": "1037"}},
+                    {
+                        "_or": [
+                            {"idOrganismeEquipe1": {"_eq": str(organisme_id)}},
+                            {"idOrganismeEquipe2": {"_eq": str(organisme_id)}},
+                        ]
+                    },
+                ]
+            }
+        )
+        fast_rows = await asyncio.wait_for(
+            client.api_ffbb_client._list_directus_items_async(
+                "items/ffbbserver_rencontres",
+                limit=500,
+                fields=_DIRECTUS_FASTPATH_RENCONTRES_FIELDS,
+                filter_criteria=filter_str,
+            ),
+            timeout=6.0,
+        )
+        if not isinstance(fast_rows, list) or not fast_rows:
+            return None
+
+        fast_matches: list[dict[str, Any]] = []
+        for row in fast_rows:
+            if not isinstance(row, dict):
+                continue
+            m_id = str(row.get("id") or "")
+            if not m_id:
+                continue
+            org1 = row.get("idOrganismeEquipe1") or {}
+            org2 = row.get("idOrganismeEquipe2") or {}
+            id_org1 = str(org1.get("id") if isinstance(org1, dict) else org1 or "")
+            nom_eq1 = str(row.get("nomEquipe1") or "")
+            nom_eq2 = str(row.get("nomEquipe2") or "")
+            is_home = (
+                id_org1 == str(organisme_id) or club_name.upper() in nom_eq1.upper()
+            )
+            comp_obj = row.get("competitionId") or {}
+            comp_nom = (
+                str(comp_obj.get("nom") or "") if isinstance(comp_obj, dict) else ""
+            )
+            poule_obj = row.get("idPoule") or {}
+            poule_id_str = (
+                str(poule_obj.get("id") or "")
+                if isinstance(poule_obj, dict)
+                else str(poule_obj or "")
+            )
+            poule_nom_str = (
+                str(poule_obj.get("nom") or "") if isinstance(poule_obj, dict) else ""
+            )
+
+            local_team_raw = nom_eq1 if is_home else nom_eq2
+            opp_team_raw = nom_eq2 if is_home else nom_eq1
+            scba_team = normalize_team_name(local_team_raw, comp_nom)
+            opponent = clean_opponent_name(opp_team_raw)
+            if team and team != "ALL" and team.upper() not in scba_team.upper():
+                continue
+
+            date_raw = str(row.get("date_rencontre") or "")
+            date_iso = (
+                date_raw[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", date_raw) else ""
+            )
+            if (
+                has_date_filter
+                and date_iso
+                and not _in_date_range(date.fromisoformat(date_iso), date_from, date_to)
+            ):
+                continue
+
+            time_str = _parse_match_time(str(row.get("horaire") or ""), date_raw)
+
+            salle_obj = row.get("salle") or {}
+            location = ""
+            if isinstance(salle_obj, dict) and salle_obj:
+                s_nom = str(salle_obj.get("libelle") or "")
+                s_adr = str(salle_obj.get("adresse") or "")
+                comm = salle_obj.get("commune") or {}
+                s_cp = (
+                    str(comm.get("codePostal") or "") if isinstance(comm, dict) else ""
+                )
+                s_ville = (
+                    str(comm.get("libelle") or "") if isinstance(comm, dict) else ""
+                )
+                cp_v = f"{s_cp} {s_ville}".strip()
+                parts = [p for p in [s_nom, s_adr, cp_v] if p]
+                location = ", ".join(parts)
+            if not location:
+                location = (
+                    "Maison des Sports, Place des Bughes, 63000 Clermont-Ferrand"
+                    if (is_home and organisme_id == 9326)
+                    else ("Domicile" if is_home else f"Extérieur ({opponent})")
+                )
+
+            opp_org = org2 if is_home else org1
+            opp_logo_id = resolve_organisme_logo_id(opp_org)
+            opponent_logo = f"/api/v1/assets/{opp_logo_id}" if opp_logo_id else None
+
+            team_category, team_gender, team_num = _parse_team_metadata(
+                local_team_raw, comp_nom
+            )
+            res1 = row.get("resultatEquipe1")
+            res2 = row.get("resultatEquipe2")
+            is_played = bool(
+                row.get("joue", False) or res1 is not None or res2 is not None
+            )
+
+            fast_matches.append(
+                _build_match_card_dict(
+                    match_id=m_id,
+                    team_label=scba_team,
+                    team_gender=team_gender,
+                    team_category=team_category,
+                    team_num=team_num,
+                    opponent=opponent,
+                    date_iso=date_iso,
+                    time_str=time_str,
+                    location=location,
+                    is_home=is_home,
+                    competition=comp_nom,
+                    poule_nom=poule_nom_str,
+                    poule_id=poule_id_str,
+                    round_num=row.get("numeroJournee"),
+                    is_played=is_played,
+                    res1=res1,
+                    res2=res2,
+                    competition_url=str(row.get("url_competition") or ""),
+                    club_logo_url=club_logo_url,
+                    opponent_logo=opponent_logo,
+                )
+            )
+
+        fast_matches.sort(key=lambda x: (x.get("dateISO", ""), x.get("time", "")))
+        return fast_matches
+    except Exception as e:
+        logger.debug(
+            "Fast-path Directus rencontres échoué pour %d: %s", int(organisme_id), e
+        )
+        return None
+
+
+async def _collect_directus_candidate_matches(
+    client: Any,
+    engagements: list[Any],
+    organisme_id: int,
+    club_name: str,
+    *,
+    date_from: date | None,
+    date_to: date | None,
+) -> list[tuple[str, str, str, str, bool, bool]]:
+    """Récupère les poules du club (concurrence max 2) et extrait les rencontres candidates."""
+    poule_meta: dict[int, dict[str, Any]] = {}
+    for eng in engagements:
+        poule_obj = getattr(eng, "idPoule", None)
+        comp_obj = getattr(eng, "idCompetition", None)
+        poule_id_raw = getattr(poule_obj, "id", None) or (
+            str(poule_obj) if poule_obj else None
+        )
+        if not poule_id_raw:
+            continue
+        try:
+            pid = int(poule_id_raw)
+        except Exception:
+            continue
+
+        comp_nom = getattr(comp_obj, "nom", "") or ""
+        comp_id = getattr(comp_obj, "id", None) or getattr(
+            comp_obj, "competition_origine", None
+        )
+        if pid not in poule_meta:
+            poule_meta[pid] = {
+                "comp_nom": comp_nom,
+                "comp_id": int(comp_id) if comp_id else None,
+            }
+
+    sem_poule = asyncio.Semaphore(2)
+
+    async def _fetch_poule(pid: int) -> tuple[int, Any]:
+        async with sem_poule:
+            try:
+                p = await client.get_poule_async(pid)
+                return pid, p
+            except Exception:
+                return pid, None
+
+    poule_results = await asyncio.gather(*(_fetch_poule(pid) for pid in poule_meta))
+    poules_by_id = dict(poule_results)
+
+    poule_name_cache: dict[str, str] = {}
+    missing_comp_tasks = [
+        (pid, poule_meta[pid]["comp_id"])
+        for pid, p in poules_by_id.items()
+        if p and not getattr(p, "nom", None) and poule_meta[pid]["comp_id"]
+    ]
+    if missing_comp_tasks:
+
+        async def _fetch_comp_poule_name(pid: int, cid: int) -> tuple[int, str]:
+            try:
+                comp_data = await client.get_competition_async(cid)
+                if comp_data and getattr(comp_data, "poules", None):
+                    for cp in comp_data.poules:
+                        if str(getattr(cp, "id", "")) == str(pid):
+                            return pid, getattr(cp, "nom", "") or ""
+            except Exception:
+                logger.debug(
+                    "Erreur lors de la résolution du nom de poule via la compétition"
+                )
+            return pid, ""
+
+        comp_results = await asyncio.gather(
+            *(_fetch_comp_poule_name(p, c) for p, c in missing_comp_tasks)
+        )
+        for pid, resolved_nom in comp_results:
+            if resolved_nom:
+                poule_name_cache[str(pid)] = resolved_nom
+
+    has_date_filter = date_from is not None or date_to is not None
+    candidate_matches: list[tuple[str, str, str, str, bool, bool]] = []
+    seen_match_ids: set[str] = set()
+
+    for pid, poule in poules_by_id.items():
+        if not poule:
+            continue
+        rencontres = getattr(poule, "rencontres", []) or []
+        comp_nom = poule_meta[pid]["comp_nom"]
+        poule_nom = getattr(poule, "nom", None) or poule_name_cache.get(str(pid), "")
+
+        for m in rencontres:
+            m_id = str(getattr(m, "id", "") or "")
+            if not m_id or m_id in seen_match_ids:
+                continue
+
+            nom_eq1 = getattr(m, "nomEquipe1", "") or ""
+            nom_eq2 = getattr(m, "nomEquipe2", "") or ""
+            id_org1 = str(getattr(m, "idOrganismeEquipe1", "") or "")
+            id_org2 = str(getattr(m, "idOrganismeEquipe2", "") or "")
+
+            is_club1 = (
+                id_org1 == str(organisme_id) or club_name.upper() in nom_eq1.upper()
+            )
+            is_club2 = (
+                id_org2 == str(organisme_id) or club_name.upper() in nom_eq2.upper()
+            )
+            if not is_club1 and not is_club2:
+                continue
+
+            # Pré-filtre sur la date connue de la poule pour éviter de charger le
+            # détail des rencontres hors période (1970 = date absente, revérifiée
+            # sur la fiche détaillée en fin de traitement).
+            poule_date = getattr(m, "date_rencontre", None)
+            if (
+                has_date_filter
+                and isinstance(poule_date, datetime)
+                and poule_date.year > 1970
+                and not _in_date_range(poule_date.date(), date_from, date_to)
+            ):
+                continue
+
+            seen_match_ids.add(m_id)
+            candidate_matches.append(
+                (m_id, comp_nom, str(pid), poule_nom or "", is_club1, is_club2)
+            )
+
+    return candidate_matches
+
+
+async def _build_directus_n_plus_1_match_cards(
+    client: Any,
+    candidate_matches: list[tuple[str, str, str, str, bool, bool]],
+    organisme_id: int,
+    club_logo_url: str | None,
+    *,
+    team: str | None,
+) -> list[dict[str, Any]]:
+    """Charge les fiches rencontres détaillées (concurrence max 2) et construit les cartes."""
+    sem_rencontre = asyncio.Semaphore(2)
+
+    async def _fetch_full_rencontre(
+        item: tuple[str, str, str, str, bool, bool],
+    ) -> dict[str, Any] | None:
+        m_id, comp_nom, poule_id, poule_nom, is_club1, is_club2 = item
+        async with sem_rencontre:
+            try:
+                full_r = await client.get_rencontre_async(m_id)
+                return {
+                    "raw_match": full_r,
+                    "comp_nom": comp_nom,
+                    "poule_id": poule_id,
+                    "poule_nom": poule_nom,
+                    "is_club1": is_club1,
+                    "is_club2": is_club2,
+                }
+            except Exception:
+                return None
+
+    detailed_items = await asyncio.gather(
+        *(_fetch_full_rencontre(c) for c in candidate_matches)
+    )
+
+    resolve_salle_fn = api_attr(
+        "resolve_exact_salle_address_async", resolve_exact_salle_address_async
+    )
+
+    async def _resolve_opp_logo(opp_org_id: Any) -> str | None:
+        if not opp_org_id:
+            return None
+        s_opp_org = str(opp_org_id)
+        if s_opp_org in _logo_cache:
+            cached_logo = _logo_cache[s_opp_org]
+            return str(cached_logo) if cached_logo is not None else None
+        try:
+            opp_org = await get_cached_organisme_async(client, opp_org_id)
+            opp_logo_id = resolve_organisme_logo_id(opp_org)
+            logo_url = f"/api/v1/assets/{opp_logo_id}" if opp_logo_id else None
+            _logo_cache[s_opp_org] = logo_url
+            return logo_url
+        except Exception:
+            _logo_cache[s_opp_org] = None
+            return None
+
+    async def _build_card(item: dict[str, Any]) -> dict[str, Any] | None:
+        m = item["raw_match"]
+        if not m:
+            return None
+        comp_nom = item["comp_nom"]
+        poule_id = item.get("poule_id", "")
+        poule_nom = item.get("poule_nom", "")
+        is_home = item["is_club1"]
+
+        nom_eq1 = getattr(m, "nomEquipe1", "") or ""
+        nom_eq2 = getattr(m, "nomEquipe2", "") or ""
+        id_org1_raw = getattr(m, "idOrganismeEquipe1", None)
+        id_org2_raw = getattr(m, "idOrganismeEquipe2", None)
+        m_id = str(getattr(m, "id", ""))
+
+        local_team_raw = nom_eq1 if is_home else nom_eq2
+        opp_team_raw = nom_eq2 if is_home else nom_eq1
+        opp_org_id = id_org2_raw if is_home else id_org1_raw
+
+        scba_team = normalize_team_name(local_team_raw, comp_nom)
+        opponent = clean_opponent_name(opp_team_raw)
+        if team and team != "ALL" and team.upper() not in scba_team.upper():
+            return None
+
+        date_raw = str(getattr(m, "date_rencontre", "") or getattr(m, "date", "") or "")
+        date_iso = date_raw[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", date_raw) else ""
+        time_str = _parse_match_time(str(getattr(m, "horaire", "") or ""), date_raw)
+
+        salle_id = getattr(m, "salle", None)
+        if is_home:
+            fallback_name = (
+                "Maison des Sports, Place des Bughes, 63000 Clermont-Ferrand"
+                if organisme_id == 9326
+                else "Domicile"
+            )
+            salle_coro = resolve_salle_fn(
+                client,
+                salle_id=salle_id,
+                org_id=organisme_id,
+                default_name=fallback_name,
+            )
+        else:
+            salle_coro = resolve_salle_fn(
+                client,
+                salle_id=salle_id,
+                org_id=opp_org_id,
+                default_name=f"Extérieur ({opponent})",
+            )
+
+        location, opponent_logo = await asyncio.gather(
+            salle_coro, _resolve_opp_logo(opp_org_id)
+        )
+        team_category, team_gender, team_num = _parse_team_metadata(
+            local_team_raw, comp_nom
+        )
+        res1 = getattr(m, "resultatEquipe1", None)
+        res2 = getattr(m, "resultatEquipe2", None)
+        is_played = bool(
+            getattr(m, "joue", False) or res1 is not None or res2 is not None
+        )
+
+        return _build_match_card_dict(
+            match_id=m_id,
+            team_label=scba_team,
+            team_gender=team_gender,
+            team_category=team_category,
+            team_num=team_num,
+            opponent=opponent,
+            date_iso=date_iso,
+            time_str=time_str,
+            location=location,
+            is_home=is_home,
+            competition=comp_nom,
+            poule_nom=poule_nom,
+            poule_id=poule_id,
+            round_num=(
+                getattr(m, "numeroJournee", None) or getattr(m, "numero_journee", None)
+            ),
+            is_played=is_played,
+            res1=res1,
+            res2=res2,
+            competition_url=getattr(m, "url_competition", "") or "",
+            club_logo_url=club_logo_url,
+            opponent_logo=opponent_logo,
+        )
+
+    built_matches = await asyncio.gather(
+        *(_build_card(item) for item in detailed_items if item)
+    )
+    return [m for m in built_matches if m is not None]
+
+
 @router.get(
     "/api/v1/club/{organisme_id}/matches",
     operation_id="getClubMatches",
@@ -1122,227 +1908,17 @@ async def get_club_matches(
             detail="date_from doit être antérieure ou égale à date_to.",
         )
 
-    def in_date_range(d: date) -> bool:
-        return (date_from is None or d >= date_from) and (
-            date_to is None or d <= date_to
-        )
-
-    has_date_filter = date_from is not None or date_to is not None
-
     client = get_client()
-    directus_disabled = type(client).__name__ == "FFBBDataClient" and os.getenv(
-        "FFBB_ENABLE_DIRECTUS", "0"
-    ).lower() not in (
-        "1",
-        "true",
-        "yes",
-    )
-
-    if directus_disabled:
-        org_hit = await organisme_from_meilisearch(organisme_id)
-        if not org_hit:
-            raise HTTPException(
-                status_code=404, detail=f"Club {organisme_id} introuvable."
-            )
-        club_name = str(org_hit.get("nom", "") or "Club")
-        raw_logo = org_hit.get("logo")
-        logo_id = raw_logo.get("id") if isinstance(raw_logo, dict) else raw_logo
-        club_logo_url = f"/api/v1/assets/{logo_id}" if logo_id else None
-        club_code = str(org_hit.get("code", "") or "")
-        commune_obj = org_hit.get("commune")
-        postal_code = (
-            str(commune_obj.get("codePostal") or "")
-            if isinstance(commune_obj, dict)
-            else ""
+    if DataSourcePipeline.is_directus_disabled(client):
+        return await _get_club_matches_meilisearch(
+            response,
+            organisme_id,
+            team=team,
+            limit=limit,
+            offset=offset,
+            date_from=date_from,
+            date_to=date_to,
         )
-        # Sans filtre de dates, on garde la fenêtre passée du contrat (J-14) mais on étend
-        # l'horizon à la fin de la saison : Score'n'co publie les horaires validés bien avant
-        # l'entrée des rencontres dans la fenêtre glissante Meilisearch (~J+7).
-        default_ds, default_de = scorenco_club_window()
-        sc_ds = f"{date_from.isoformat()}T00:00:00Z" if date_from else default_ds
-        sc_de = f"{date_to.isoformat()}T23:59:59Z" if date_to else default_de
-        sc_poule_ids = [
-            str((e.get("idPoule") or {}).get("id") or "")
-            for e in (org_hit.get("engagements") or [])
-            if isinstance(e, dict)
-        ]
-        sc_poule_ids = [p for p in dict.fromkeys(sc_poule_ids) if p]
-
-        matches_list: list[dict[str, Any]] = []
-        sc_events: list[dict[str, Any]] = []
-        if club_code:
-            meili_task = club_rencontres_from_meilisearch(club_code)
-            sc_task = fetch_scorenco_club_events(
-                club_name,
-                postal_code=postal_code,
-                date_start=sc_ds,
-                date_end=sc_de,
-                poule_ids=sc_poule_ids,
-            )
-            gather_res = await asyncio.gather(
-                meili_task, sc_task, return_exceptions=True
-            )
-            meili_res: Any = gather_res[0]
-            sc_res: Any = gather_res[1]
-            if isinstance(meili_res, Exception):
-                logger.warning("Meilisearch rencontres échoué: %s", meili_res)
-            elif isinstance(meili_res, list):
-                matches_list.extend(
-                    _meili_hit_to_match_card(hm, club_code, club_logo_url)
-                    for hm in meili_res
-                )
-            if isinstance(sc_res, list):
-                sc_events = sc_res
-        else:
-            sc_events = await fetch_scorenco_club_events(
-                club_name,
-                postal_code=postal_code,
-                date_start=sc_ds,
-                date_end=sc_de,
-                poule_ids=sc_poule_ids,
-            )
-
-        if not sc_events and matches_list:
-            first_m = next((m for m in matches_list if m.get("pouleId")), None)
-            if first_m:
-                sc_events = await fetch_scorenco_club_events(
-                    club_name,
-                    postal_code=postal_code,
-                    sample_poule_id=str(first_m.get("pouleId") or ""),
-                    sample_team_name=str(first_m.get("team") or ""),
-                    date_start=sc_ds,
-                    date_end=sc_de,
-                    poule_ids=sc_poule_ids,
-                )
-
-        # Découvre les poules de phases ultérieures (ex. Phase 3) absentes de Meilisearch
-        # via la passerelle SportsRegions pour ne pas manquer les matchs à venir.
-        discovered_pids: list[str] = []
-        discovered_teams: list[dict[str, Any]] = []
-        eng_teams: list[dict[str, Any]] = []
-        try:
-            eng_teams = [
-                {
-                    "competition": str((e.get("idCompetition") or {}).get("nom") or "")
-                    if isinstance(e.get("idCompetition"), dict)
-                    else "",
-                    "competition_id": str(
-                        (e.get("idCompetition") or {}).get("id") or ""
-                    )
-                    if isinstance(e.get("idCompetition"), dict)
-                    else "",
-                    "poule_id": str((e.get("idPoule") or {}).get("id") or "")
-                    if isinstance(e.get("idPoule"), dict)
-                    else str(e.get("idPoule") or ""),
-                    "poule_nom": str((e.get("idPoule") or {}).get("nom") or "")
-                    if isinstance(e.get("idPoule"), dict)
-                    else "",
-                }
-                for e in (org_hit.get("engagements") or [])
-                if isinstance(e, dict)
-            ]
-            discovered_teams = await discover_sportsregions_club_phase_teams(
-                club_name, eng_teams
-            )
-            discovered_pids = [
-                str(t.get("poule_id") or "")
-                for t in discovered_teams
-                if isinstance(t, dict) and t.get("poule_id")
-            ]
-        except Exception as e:
-            logger.debug("Découverte phases SportsRegions %d: %s", int(organisme_id), e)
-
-        poule_meta_seed: dict[str, dict[str, str]] = {}
-        for meta_item in eng_teams + discovered_teams:
-            if not isinstance(meta_item, dict):
-                continue
-            mpid = str(meta_item.get("poule_id") or "").strip()
-            if not mpid:
-                continue
-            entry = poule_meta_seed.setdefault(
-                mpid, {"competition": "", "poule": "", "competitionUrl": ""}
-            )
-            comp_val = str(meta_item.get("competition") or "").strip()
-            poule_val = str(
-                meta_item.get("poule_nom") or meta_item.get("poule") or ""
-            ).strip()
-            if comp_val and not entry["competition"]:
-                entry["competition"] = comp_val
-            if poule_val and not entry["poule"]:
-                entry["poule"] = poule_val
-
-        # Compléter hors fenêtre Meilisearch avec les sources officielles FFBB
-        # (SportsRegions + archive SQLite officielle) AVANT Score'n'co pour que
-        # les noms d'équipes FFBB fassent toujours foi.
-        active_pids = list(
-            dict.fromkeys(
-                [str(m.get("pouleId") or "") for m in matches_list if m.get("pouleId")]
-                + discovered_pids
-                + [
-                    extract_poule_id_from_fede_url(
-                        (ev.get("competition") or {}).get("fede_url")
-                        if isinstance(ev.get("competition"), dict)
-                        else None
-                    )
-                    for ev in sc_events
-                    if isinstance(ev, dict)
-                ]
-            )
-        )
-        active_pids = [p for p in active_pids if p]
-        if active_pids:
-            sr_results = await asyncio.gather(
-                *(fetch_sportsregions_poule_rencontres(p) for p in active_pids),
-                return_exceptions=True,
-            )
-            poule_rows_by_pid: dict[str, list[dict[str, Any]]] = {}
-            for active_pid, sr_res in zip(active_pids, sr_results, strict=False):
-                rows: list[dict[str, Any]] = []
-                if isinstance(sr_res, list):
-                    rows.extend(sr_res)
-                rows.extend(load_archived_rencontres(active_pid))
-                if rows:
-                    poule_rows_by_pid[active_pid] = rows
-            _merge_official_poule_rencontres_to_club(
-                matches_list,
-                poule_rows_by_pid,
-                club_name,
-                club_logo_url,
-                sc_ds[:10],
-                sc_de[:10],
-                organisme_id=organisme_id,
-                poule_meta_seed=poule_meta_seed,
-            )
-
-        sc_enriched = _merge_scorenco_club_events(
-            matches_list, sc_events, club_name, club_logo_url
-        )
-
-        if sc_enriched and matches_list:
-            response.headers["X-FFBB-Data-Source"] = "meilisearch+scorenco"
-        elif matches_list:
-            response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
-        matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
-        response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
-        total_count = len(matches_list)
-        paged_matches = (
-            matches_list[offset : offset + limit]
-            if limit is not None
-            else matches_list[offset:]
-        )
-        return {
-            "organisme_id": organisme_id,
-            "club": club_name,
-            "matches": paged_matches,
-            "count": len(paged_matches),
-            "total": total_count,
-            "pagination": {
-                "total": total_count,
-                "limit": limit if limit is not None else total_count,
-                "offset": offset,
-                "has_more": (offset + len(paged_matches)) < total_count,
-            },
-        }
 
     try:
         org = await client.get_organisme_async(organisme_id)
@@ -1361,531 +1937,41 @@ async def get_club_matches(
     logo_id = resolve_organisme_logo_id(org)
     club_logo_url = f"/api/v1/assets/{logo_id}" if logo_id else None
 
+    fast_matches = await _try_directus_fastpath_matches(
+        client,
+        organisme_id,
+        club_name,
+        club_logo_url,
+        team=team,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    if fast_matches is not None:
+        return _build_club_matches_response(
+            response,
+            organisme_id,
+            club_name,
+            fast_matches,
+            offset=offset,
+            limit=limit,
+        )
+
     engagements = getattr(org, "engagements", []) or []
-    _poule_name_cache: dict[str, str] = {}
-
-    # 0. Fast-path Directus en 1 seule requête : si le client expose api_ffbb_client._list_directus_items_async
-    # (et n'est pas un MagicMock de test unitaire), on récupère l'ensemble des rencontres de la saison 1037
-    # avec toutes les jointures (salle, commune, logos, poule, compétition) en ~700 ms au lieu de N+1 appels.
-    raw_api_client: Any = getattr(client, "api_ffbb_client", None)
-    if type(raw_api_client).__name__ == "ApiFFBBAppClient":
-        try:
-            import json as _json
-
-            filter_str = _json.dumps(
-                {
-                    "_and": [
-                        {"saison": {"_eq": "1037"}},
-                        {
-                            "_or": [
-                                {"idOrganismeEquipe1": {"_eq": str(organisme_id)}},
-                                {"idOrganismeEquipe2": {"_eq": str(organisme_id)}},
-                            ]
-                        },
-                    ]
-                }
-            )
-            fast_fields = [
-                "id",
-                "date_rencontre",
-                "horaire",
-                "nomEquipe1",
-                "nomEquipe2",
-                "numeroJournee",
-                "resultatEquipe1",
-                "resultatEquipe2",
-                "joue",
-                "url_competition",
-                "competitionId.id",
-                "competitionId.nom",
-                "idPoule.id",
-                "idPoule.nom",
-                "idOrganismeEquipe1.id",
-                "idOrganismeEquipe1.logo.id",
-                "idOrganismeEquipe2.id",
-                "idOrganismeEquipe2.logo.id",
-                "salle.id",
-                "salle.libelle",
-                "salle.adresse",
-                "salle.commune.codePostal",
-                "salle.commune.libelle",
-            ]
-            fast_rows = await asyncio.wait_for(
-                client.api_ffbb_client._list_directus_items_async(
-                    "items/ffbbserver_rencontres",
-                    limit=500,
-                    fields=fast_fields,
-                    filter_criteria=filter_str,
-                ),
-                timeout=6.0,
-            )
-            if isinstance(fast_rows, list) and fast_rows:
-                fast_matches: list[dict[str, Any]] = []
-                for row in fast_rows:
-                    if not isinstance(row, dict):
-                        continue
-                    m_id = str(row.get("id") or "")
-                    if not m_id:
-                        continue
-                    org1 = row.get("idOrganismeEquipe1") or {}
-                    org2 = row.get("idOrganismeEquipe2") or {}
-                    id_org1 = str(
-                        org1.get("id") if isinstance(org1, dict) else org1 or ""
-                    )
-                    nom_eq1 = str(row.get("nomEquipe1") or "")
-                    nom_eq2 = str(row.get("nomEquipe2") or "")
-                    is_home = (
-                        id_org1 == str(organisme_id)
-                        or club_name.upper() in nom_eq1.upper()
-                    )
-                    comp_obj = row.get("competitionId") or {}
-                    comp_nom = (
-                        str(comp_obj.get("nom") or "")
-                        if isinstance(comp_obj, dict)
-                        else ""
-                    )
-                    poule_obj = row.get("idPoule") or {}
-                    poule_id_str = (
-                        str(poule_obj.get("id") or "")
-                        if isinstance(poule_obj, dict)
-                        else str(poule_obj or "")
-                    )
-                    poule_nom_str = (
-                        str(poule_obj.get("nom") or "")
-                        if isinstance(poule_obj, dict)
-                        else ""
-                    )
-
-                    local_team_raw = nom_eq1 if is_home else nom_eq2
-                    opp_team_raw = nom_eq2 if is_home else nom_eq1
-                    scba_team = normalize_team_name(local_team_raw, comp_nom)
-                    opponent = clean_opponent_name(opp_team_raw)
-                    if team and team != "ALL" and team.upper() not in scba_team.upper():
-                        continue
-
-                    date_raw = str(row.get("date_rencontre") or "")
-                    date_iso = (
-                        date_raw[:10]
-                        if re.match(r"^\d{4}-\d{2}-\d{2}", date_raw)
-                        else ""
-                    )
-                    if (
-                        has_date_filter
-                        and date_iso
-                        and not in_date_range(date.fromisoformat(date_iso))
-                    ):
-                        continue
-
-                    time_str = ""
-                    horaire = str(row.get("horaire") or "").strip()
-                    if horaire and horaire not in ("0", "00:00", "00h00"):
-                        h_clean = re.sub(r"[hH:]", "", horaire).strip()
-                        if len(h_clean) == 4:
-                            time_str = f"{h_clean[:2]}:{h_clean[2:]}"
-                        elif len(h_clean) == 2:
-                            time_str = f"{h_clean}:00"
-                    elif "T" in date_raw and len(date_raw) >= 16:
-                        time_part = date_raw[11:16]
-                        if time_part != "00:00":
-                            time_str = time_part
-
-                    salle_obj = row.get("salle") or {}
-                    location = ""
-                    if isinstance(salle_obj, dict) and salle_obj:
-                        s_nom = str(salle_obj.get("libelle") or "")
-                        s_adr = str(salle_obj.get("adresse") or "")
-                        comm = salle_obj.get("commune") or {}
-                        s_cp = (
-                            str(comm.get("codePostal") or "")
-                            if isinstance(comm, dict)
-                            else ""
-                        )
-                        s_ville = (
-                            str(comm.get("libelle") or "")
-                            if isinstance(comm, dict)
-                            else ""
-                        )
-                        cp_v = f"{s_cp} {s_ville}".strip()
-                        parts = [p for p in [s_nom, s_adr, cp_v] if p]
-                        location = ", ".join(parts)
-                    if not location:
-                        location = (
-                            "Maison des Sports, Place des Bughes, 63000 Clermont-Ferrand"
-                            if (is_home and organisme_id == 9326)
-                            else ("Domicile" if is_home else f"Extérieur ({opponent})")
-                        )
-
-                    opp_org = org2 if is_home else org1
-                    opp_logo_id = resolve_organisme_logo_id(opp_org)
-                    opponent_logo = (
-                        f"/api/v1/assets/{opp_logo_id}" if opp_logo_id else None
-                    )
-
-                    parsed_cat = parse_categorie(f"{local_team_raw} {comp_nom}".strip())
-                    team_category = parsed_cat.categorie or "SENIOR"
-                    team_gender = parsed_cat.sexe or "M"
-                    if "MIXTE" in f"{local_team_raw} {comp_nom}".upper():
-                        team_gender = "MIXTE"
-                    m_num = re.search(r"[- ](\d+)$", (local_team_raw or "").strip())
-                    team_num = (
-                        int(m_num.group(1))
-                        if m_num
-                        else (
-                            parsed_cat.numero_equipe if parsed_cat.numero_equipe else 1
-                        )
-                    )
-
-                    res1 = row.get("resultatEquipe1")
-                    res2 = row.get("resultatEquipe2")
-                    is_played = bool(
-                        row.get("joue", False) or res1 is not None or res2 is not None
-                    )
-                    score_local = res1 if is_home else res2
-                    score_opp = res2 if is_home else res1
-
-                    card: dict[str, Any] = {
-                        "ffbbMatchId": m_id,
-                        "team": scba_team,
-                        "sexe": team_gender,
-                        "categorie": team_category,
-                        "numeroEquipe": team_num,
-                        "opponent": opponent,
-                        "date": format_french_date(date_iso),
-                        "dateISO": date_iso,
-                        "time": time_str,
-                        "location": location,
-                        "isHome": is_home,
-                        "competition": comp_nom,
-                        "poule": poule_nom_str,
-                        "pouleId": poule_id_str,
-                        "round": row.get("numeroJournee"),
-                        "isPlayed": is_played,
-                        "scoreLocal": score_local,
-                        "scoreOpponent": score_opp,
-                        "scoreEquipe1": res1,
-                        "scoreEquipe2": res2,
-                        "competitionUrl": str(row.get("url_competition") or ""),
-                        "teamLogo": club_logo_url,
-                    }
-                    if opponent_logo:
-                        card["opponentLogo"] = opponent_logo
-                    fast_matches.append(card)
-
-                fast_matches.sort(
-                    key=lambda x: (x.get("dateISO", ""), x.get("time", ""))
-                )
-                response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
-                total_count = len(fast_matches)
-                paged_matches = (
-                    fast_matches[offset : offset + limit]
-                    if limit is not None
-                    else fast_matches[offset:]
-                )
-                return {
-                    "organisme_id": organisme_id,
-                    "club": club_name,
-                    "matches": paged_matches,
-                    "count": len(paged_matches),
-                    "total": total_count,
-                    "pagination": {
-                        "total": total_count,
-                        "limit": limit if limit is not None else total_count,
-                        "offset": offset,
-                        "has_more": (offset + len(paged_matches)) < total_count,
-                    },
-                }
-        except Exception as e:
-            logger.debug(
-                "Fast-path Directus rencontres échoué pour %d: %s", int(organisme_id), e
-            )
-
-    # 1. Déduplication et préparation des requêtes de poules
-    poule_meta: dict[int, dict[str, Any]] = {}
-    for eng in engagements:
-        poule_obj = getattr(eng, "idPoule", None)
-        comp_obj = getattr(eng, "idCompetition", None)
-        poule_id_raw = getattr(poule_obj, "id", None) or (
-            str(poule_obj) if poule_obj else None
-        )
-        if not poule_id_raw:
-            continue
-        try:
-            pid = int(poule_id_raw)
-        except Exception:
-            continue
-
-        comp_nom = getattr(comp_obj, "nom", "") or ""
-        comp_id = getattr(comp_obj, "id", None) or getattr(
-            comp_obj, "competition_origine", None
-        )
-        if pid not in poule_meta:
-            poule_meta[pid] = {
-                "comp_nom": comp_nom,
-                "comp_id": int(comp_id) if comp_id else None,
-            }
-
-    # 2. Récupération asynchrone concurrente de l'ensemble des poules (concurrence max 2 anti-429)
-    sem_poule = asyncio.Semaphore(2)
-
-    async def fetch_poule(pid: int):
-        async with sem_poule:
-            try:
-                p = await client.get_poule_async(pid)
-                return pid, p
-            except Exception:
-                return pid, None
-
-    poule_results = await asyncio.gather(*(fetch_poule(pid) for pid in poule_meta))
-    poules_by_id = dict(poule_results)
-
-    # 3. Résolution des noms de poules manquants via get_competition_async
-    missing_comp_tasks = []
-    for pid, p in poules_by_id.items():
-        if p:
-            p_nom = getattr(p, "nom", None)
-            cid = poule_meta[pid]["comp_id"]
-            if not p_nom and cid:
-                missing_comp_tasks.append((pid, cid))
-
-    if missing_comp_tasks:
-
-        async def fetch_comp_poule_name(pid: int, cid: int):
-            try:
-                comp_data = await client.get_competition_async(cid)
-                if comp_data and getattr(comp_data, "poules", None):
-                    for cp in comp_data.poules:
-                        if str(getattr(cp, "id", "")) == str(pid):
-                            return pid, getattr(cp, "nom", "") or ""
-            except Exception:
-                logger.debug(
-                    "Erreur lors de la résolution du nom de poule via la compétition"
-                )
-            return pid, ""
-
-        comp_results = await asyncio.gather(
-            *(fetch_comp_poule_name(p, c) for p, c in missing_comp_tasks)
-        )
-        for pid, resolved_nom in comp_results:
-            if resolved_nom:
-                _poule_name_cache[str(pid)] = resolved_nom
-
-    # 4. Identification des rencontres candidates pour le club
-    candidate_matches = []
-    seen_match_ids: set[str] = set()
-
-    for pid, poule in poules_by_id.items():
-        if not poule:
-            continue
-        rencontres = getattr(poule, "rencontres", []) or []
-        comp_nom = poule_meta[pid]["comp_nom"]
-        poule_nom = getattr(poule, "nom", None) or _poule_name_cache.get(str(pid), "")
-
-        for m in rencontres:
-            m_id = str(getattr(m, "id", "") or "")
-            if not m_id or m_id in seen_match_ids:
-                continue
-
-            nom_eq1 = getattr(m, "nomEquipe1", "") or ""
-            nom_eq2 = getattr(m, "nomEquipe2", "") or ""
-            id_org1 = str(getattr(m, "idOrganismeEquipe1", "") or "")
-            id_org2 = str(getattr(m, "idOrganismeEquipe2", "") or "")
-
-            is_club1 = (
-                id_org1 == str(organisme_id) or club_name.upper() in nom_eq1.upper()
-            )
-            is_club2 = (
-                id_org2 == str(organisme_id) or club_name.upper() in nom_eq2.upper()
-            )
-
-            if not is_club1 and not is_club2:
-                continue
-
-            # Pré-filtre sur la date connue de la poule pour éviter de charger le
-            # détail des rencontres hors période (1970 = date absente, revérifiée
-            # sur la fiche détaillée en fin de traitement).
-            poule_date = getattr(m, "date_rencontre", None)
-            if (
-                has_date_filter
-                and isinstance(poule_date, datetime)
-                and poule_date.year > 1970
-                and not in_date_range(poule_date.date())
-            ):
-                continue
-
-            seen_match_ids.add(m_id)
-            candidate_matches.append(
-                (m_id, comp_nom, str(pid), poule_nom or "", is_club1, is_club2)
-            )
-
-    # 5. Récupération asynchrone non-bloquante des fiches rencontres détaillées (concurrence max 2 anti-429)
-    sem_rencontre = asyncio.Semaphore(2)
-
-    async def fetch_full_rencontre_async(item):
-        m_id, comp_nom, poule_id, poule_nom, is_club1, is_club2 = item
-        async with sem_rencontre:
-            try:
-                full_r = await client.get_rencontre_async(m_id)
-                return {
-                    "raw_match": full_r,
-                    "comp_nom": comp_nom,
-                    "poule_id": poule_id,
-                    "poule_nom": poule_nom,
-                    "is_club1": is_club1,
-                    "is_club2": is_club2,
-                }
-            except Exception:
-                return None
-
-    detailed_items = await asyncio.gather(
-        *(fetch_full_rencontre_async(c) for c in candidate_matches)
+    candidate_matches = await _collect_directus_candidate_matches(
+        client,
+        engagements,
+        organisme_id,
+        club_name,
+        date_from=date_from,
+        date_to=date_to,
     )
-
-    # 6. Construction et enrichissement des cartes de matchs
-    async def build_match_card(item):
-        if not item:
-            return None
-        m = item["raw_match"]
-        if not m:
-            return None
-        comp_nom = item["comp_nom"]
-        poule_id = item.get("poule_id", "")
-        poule_nom = item.get("poule_nom", "")
-        is_home = item["is_club1"]
-
-        nom_eq1 = getattr(m, "nomEquipe1", "") or ""
-        nom_eq2 = getattr(m, "nomEquipe2", "") or ""
-        id_org1_raw = getattr(m, "idOrganismeEquipe1", None)
-        id_org2_raw = getattr(m, "idOrganismeEquipe2", None)
-        m_id = str(getattr(m, "id", ""))
-
-        local_team_raw = nom_eq1 if is_home else nom_eq2
-        opp_team_raw = nom_eq2 if is_home else nom_eq1
-        opp_org_id = id_org2_raw if is_home else id_org1_raw
-
-        scba_team = normalize_team_name(local_team_raw, comp_nom)
-        opponent = clean_opponent_name(opp_team_raw)
-
-        if team and team != "ALL" and team.upper() not in scba_team.upper():
-            return None
-
-        # Date & time
-        date_raw = str(getattr(m, "date_rencontre", "") or getattr(m, "date", "") or "")
-        date_iso = ""
-        if re.match(r"^\d{4}-\d{2}-\d{2}", date_raw):
-            date_iso = date_raw[:10]
-
-        time_str = ""
-        horaire = str(getattr(m, "horaire", "") or "").strip()
-        if horaire and horaire not in ("0", "00:00", "00h00"):
-            h_clean = re.sub(r"[hH:]", "", horaire).strip()
-            if len(h_clean) == 4:
-                time_str = f"{h_clean[:2]}:{h_clean[2:]}"
-            elif len(h_clean) == 2:
-                time_str = f"{h_clean}:00"
-        elif " " in date_raw:
-            time_part = date_raw.split(" ")[1][:5]
-            if ":" in time_part and time_part not in ("00:00", "00:00:00"):
-                time_str = time_part
-
-        # Résolution concurrente de la salle exacte et du logo adversaire
-        salle_id = getattr(m, "salle", None)
-        resolve_salle_fn = api_attr(
-            "resolve_exact_salle_address_async", resolve_exact_salle_address_async
-        )
-        if is_home:
-            fallback_name = (
-                "Maison des Sports, Place des Bughes, 63000 Clermont-Ferrand"
-                if organisme_id == 9326
-                else "Domicile"
-            )
-            salle_coro = resolve_salle_fn(
-                client,
-                salle_id=salle_id,
-                org_id=organisme_id,
-                default_name=fallback_name,
-            )
-        else:
-            salle_coro = resolve_salle_fn(
-                client,
-                salle_id=salle_id,
-                org_id=opp_org_id,
-                default_name=f"Extérieur ({opponent})",
-            )
-
-        async def _resolve_opp_logo() -> str | None:
-            if not opp_org_id:
-                return None
-            s_opp_org = str(opp_org_id)
-            if s_opp_org in _logo_cache:
-                cached_logo = _logo_cache[s_opp_org]
-                return str(cached_logo) if cached_logo is not None else None
-            try:
-                opp_org = await get_cached_organisme_async(client, opp_org_id)
-                opp_logo_id = resolve_organisme_logo_id(opp_org)
-                logo_url = f"/api/v1/assets/{opp_logo_id}" if opp_logo_id else None
-                _logo_cache[s_opp_org] = logo_url
-                return logo_url
-            except Exception:
-                _logo_cache[s_opp_org] = None
-                return None
-
-        location, opponent_logo = await asyncio.gather(salle_coro, _resolve_opp_logo())
-
-        parsed_cat = parse_categorie(f"{local_team_raw} {comp_nom}".strip())
-        team_category = parsed_cat.categorie or "SENIOR"
-        team_gender = parsed_cat.sexe or "M"
-        if "MIXTE" in f"{local_team_raw} {comp_nom}".upper():
-            team_gender = "MIXTE"
-
-        m_num = re.search(r"[- ](\d+)$", (local_team_raw or "").strip())
-        team_num = (
-            int(m_num.group(1))
-            if m_num
-            else (parsed_cat.numero_equipe if parsed_cat.numero_equipe else 1)
-        )
-
-        res1 = getattr(m, "resultatEquipe1", None)
-        res2 = getattr(m, "resultatEquipe2", None)
-        is_played = bool(
-            getattr(m, "joue", False) or res1 is not None or res2 is not None
-        )
-        score_local = res1 if is_home else res2
-        score_opp = res2 if is_home else res1
-
-        match_data: dict[str, Any] = {
-            "ffbbMatchId": m_id,
-            "team": scba_team,
-            "sexe": team_gender,
-            "categorie": team_category,
-            "numeroEquipe": team_num,
-            "opponent": opponent,
-            "date": format_french_date(date_iso),
-            "dateISO": date_iso,
-            "time": time_str,
-            "location": location,
-            "isHome": is_home,
-            "competition": comp_nom,
-            "poule": poule_nom,
-            "pouleId": poule_id,
-            "round": getattr(m, "numeroJournee", None)
-            or getattr(m, "numero_journee", None),
-            "isPlayed": is_played,
-            "scoreLocal": score_local,
-            "scoreOpponent": score_opp,
-            "scoreEquipe1": res1,
-            "scoreEquipe2": res2,
-            "competitionUrl": getattr(m, "url_competition", "") or "",
-            "teamLogo": club_logo_url,
-        }
-        if opponent_logo:
-            match_data["opponentLogo"] = opponent_logo
-
-        return match_data
-
-    built_matches = await asyncio.gather(
-        *(build_match_card(item) for item in detailed_items if item)
+    matches_list = await _build_directus_n_plus_1_match_cards(
+        client,
+        candidate_matches,
+        organisme_id,
+        club_logo_url,
+        team=team,
     )
-    matches_list = [m for m in built_matches if m is not None]
 
     club_code = getattr(org, "code", "") or ""
     if not matches_list and club_code:
@@ -1901,28 +1987,14 @@ async def get_club_matches(
             response.headers["X-FFBB-Data-Source"] = "meilisearch-window"
 
     matches_list = _filter_club_matches(matches_list, team, date_from, date_to)
-    response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
-
-    total_count = len(matches_list)
-    paged_matches = (
-        matches_list[offset : offset + limit]
-        if limit is not None
-        else matches_list[offset:]
+    return _build_club_matches_response(
+        response,
+        organisme_id,
+        club_name,
+        matches_list,
+        offset=offset,
+        limit=limit,
     )
-
-    return {
-        "organisme_id": organisme_id,
-        "club": club_name,
-        "matches": paged_matches,
-        "count": len(paged_matches),
-        "total": total_count,
-        "pagination": {
-            "total": total_count,
-            "limit": limit if limit is not None else total_count,
-            "offset": offset,
-            "has_more": (offset + len(paged_matches)) < total_count,
-        },
-    }
 
 
 @router.get(

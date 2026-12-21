@@ -1001,7 +1001,7 @@ async def test_asset_proxy_endpoint():
             r_ok = await ac.get("/api/v1/assets/00000000-0000-4000-8000-000000000001")
             assert r_ok.status_code == 200
             assert r_ok.headers["content-type"] == "image/jpeg"
-            assert "immutable" in r_ok.headers["cache-control"]
+            assert "max-age=86400" in r_ok.headers["cache-control"]
             assert r_ok.content == b"\xff\xd8\xff\xe0JFIF"
 
 

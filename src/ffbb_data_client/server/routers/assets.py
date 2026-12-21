@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import os
 import re
@@ -18,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi import Path as PathParam
 
 from ...config import API_FFBB_BASE_URL
+from ...exceptions import FFBBRateLimitError
 from ...utils.rate_limiter import get_directus_rate_limiter
 from ...utils.secure_logging import get_secure_logger
 from ..compat import api_attr
@@ -211,13 +213,18 @@ async def get_asset(
     if not _ASSET_UUID_RE.match(clean_id):
         raise HTTPException(status_code=400, detail="Identifiant d'asset invalide.")
 
-    etag = f'"{clean_id}"'
     if_none_match = request.headers.get("if-none-match", "")
-    base_headers = {
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "Access-Control-Allow-Origin": "*",
-        "ETag": etag,
-    }
+
+    def _build_asset_headers(payload: bytes, mt: str) -> tuple[str, dict[str, str]]:
+        etag_val = f'"{clean_id}-{hashlib.sha256(payload).hexdigest()[:12]}"'
+        headers = {
+            "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+            "Access-Control-Allow-Origin": "*",
+            "ETag": etag_val,
+        }
+        if mt == "image/svg+xml":
+            headers["Content-Security-Policy"] = "sandbox"
+        return etag_val, headers
 
     with _asset_cache_lock:
         cached_entry = _asset_bytes_cache.get(clean_id)
@@ -226,9 +233,7 @@ async def get_asset(
 
     if cached_entry is not None:
         cached_bytes, cached_media = cached_entry
-        asset_headers = dict(base_headers)
-        if cached_media == "image/svg+xml":
-            asset_headers["Content-Security-Policy"] = "sandbox"
+        etag, asset_headers = _build_asset_headers(cached_bytes, cached_media)
         if if_none_match and etag in if_none_match:
             return Response(status_code=304, headers=asset_headers)
         return Response(
@@ -242,6 +247,7 @@ async def get_asset(
     content_bytes: bytes | None = None
     media_type = "image/jpeg"
     last_error: Exception | None = None
+    rate_limited_retry: float = 0.0
 
     local = _load_local_logo(clean_id)
     if local is not None:
@@ -250,10 +256,15 @@ async def get_asset(
     if content_bytes is None:
         client = get_client()
         is_real_client = type(client).__name__ == "FFBBDataClient"
-        in_cooldown = (
-            is_real_client and get_directus_rate_limiter().cooldown_remaining() > 0
+        directus_disabled = DataSourcePipeline.is_directus_disabled(client)
+        cooldown = (
+            get_directus_rate_limiter().cooldown_remaining()
+            if (is_real_client and not directus_disabled)
+            else 0.0
         )
-        if not DataSourcePipeline.is_directus_disabled(client) and not in_cooldown:
+        if not directus_disabled and cooldown > 0:
+            rate_limited_retry = cooldown
+        elif not directus_disabled:
             inflight_key = (id(asyncio.get_running_loop()), clean_id)
             existing = _asset_inflight.get(inflight_key)
 
@@ -294,14 +305,29 @@ async def get_asset(
                 fetched = await asyncio.shield(task)
                 if fetched is not None:
                     content_bytes, media_type = fetched
+            except FFBBRateLimitError as e:
+                last_error = e
+                rate_limited_retry = max(e.retry_after or 0.0, 4.0)
             except Exception as e:
                 last_error = e
 
     if content_bytes is None:
+        if rate_limited_retry > 0:
+            retry_after_header = str(max(1, int(rate_limited_retry + 0.999)))
+            raise HTTPException(
+                status_code=429,
+                detail="Asset temporairement indisponible (quota Directus).",
+                headers={
+                    "Cache-Control": "no-store",
+                    "Retry-After": retry_after_header,
+                },
+            ) from last_error
         if last_error is not None:
             logger.warning("Asset %s indisponible: %s", clean_id, last_error)
             raise HTTPException(
-                status_code=404, detail="Asset indisponible."
+                status_code=503,
+                detail="Asset temporairement indisponible.",
+                headers={"Cache-Control": "no-store"},
             ) from last_error
         raise HTTPException(status_code=404, detail="Asset introuvable.")
 
@@ -310,9 +336,7 @@ async def get_asset(
         while len(_asset_bytes_cache) > _ASSET_CACHE_MAX:
             _asset_bytes_cache.popitem(last=False)
 
-    resp_headers = dict(base_headers)
-    if media_type == "image/svg+xml":
-        resp_headers["Content-Security-Policy"] = "sandbox"
+    etag, resp_headers = _build_asset_headers(content_bytes, media_type)
 
     if if_none_match and etag in if_none_match:
         return Response(status_code=304, headers=resp_headers)

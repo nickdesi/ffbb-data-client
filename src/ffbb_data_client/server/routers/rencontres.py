@@ -71,7 +71,7 @@ async def get_rencontre_detail(
         }
 
     data, headers = await _rencontre_detail_cache.get_or_load(
-        (id(client), rencontre_id),
+        (id(client), DataSourcePipeline.is_directus_disabled(client), rencontre_id),
         _load,
         should_cache=lambda pair: (
             pair[0] is not None
@@ -121,7 +121,7 @@ async def get_salle_detail(
         }
 
     data, headers = await _salle_detail_cache.get_or_load(
-        (id(client), salle_id),
+        (id(client), DataSourcePipeline.is_directus_disabled(client), salle_id),
         _load,
         should_cache=lambda pair: (
             pair[0] is not None

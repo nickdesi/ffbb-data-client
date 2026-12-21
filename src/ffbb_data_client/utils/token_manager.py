@@ -191,7 +191,9 @@ class TokenManager:
             if u not in urls_to_try:
                 urls_to_try.append(u)
 
-        candidate_user_agents = FALLBACK_USER_AGENTS
+        candidate_user_agents = (
+            FALLBACK_USER_AGENTS[:1] if proxy_mode else FALLBACK_USER_AGENTS
+        )
 
         last_error: Exception | None = None
         for config_url in urls_to_try:

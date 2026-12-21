@@ -60,9 +60,10 @@ async def get_poule(
     )
     client = get_client() if directus_enabled else None
 
-    async def _load() -> Any:
+    async def _load() -> tuple[Any, bool]:
         poule: Any = None
-        if directus_enabled and client is not None:
+        directus_attempted = directus_enabled and client is not None
+        if directus_attempted and client is not None:
             is_real_client = type(client).__name__ == "FFBBDataClient"
             cooldown = (
                 get_directus_rate_limiter().cooldown_remaining()
@@ -85,16 +86,18 @@ async def get_poule(
                     logger.warning("Fallback get_poule %d: %s", int(poule_id), safe_err)
                     poule = None
 
-        if not poule:
-            try:
-                from ...helpers.meilisearch_fallback import poule_from_meilisearch
+        if poule:
+            return poule, False
 
-                poule = await poule_from_meilisearch(poule_id, competition_id)
-            except Exception:
-                poule = None
+        try:
+            from ...helpers.meilisearch_fallback import poule_from_meilisearch
+
+            poule = await poule_from_meilisearch(poule_id, competition_id)
+        except Exception:
+            poule = None
 
         if poule:
-            return poule
+            return poule, directus_attempted
 
         return {
             "id": str(poule_id),
@@ -102,17 +105,19 @@ async def get_poule(
             "rencontres": [],
             "classements": [],
             "degraded": True,
-        }
+        }, True
 
-    poule_result = await _poule_detail_cache.get_or_load(
+    poule_result, is_degraded = await _poule_detail_cache.get_or_load(
         (id(client), directus_enabled, poule_id, competition_id or ""),
         _load,
-        should_cache=lambda val: (
-            val is not None and not (isinstance(val, dict) and val.get("degraded"))
+        should_cache=lambda pair: (
+            pair[0] is not None
+            and not pair[1]
+            and not (isinstance(pair[0], dict) and pair[0].get("degraded"))
         ),
     )
 
-    if isinstance(poule_result, dict) and poule_result.get("degraded"):
+    if is_degraded or (isinstance(poule_result, dict) and poule_result.get("degraded")):
         response.headers["Cache-Control"] = DEGRADED_CACHE_CONTROL
     else:
         response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
@@ -140,9 +145,10 @@ async def get_poule_classement(
     )
     client = get_client() if directus_enabled else None
 
-    async def _load() -> dict[str, Any]:
+    async def _load() -> tuple[dict[str, Any], bool]:
         poule = None
-        if directus_enabled and client is not None:
+        directus_attempted = directus_enabled and client is not None
+        if directus_attempted and client is not None:
             is_real_client = type(client).__name__ == "FFBBDataClient"
             cooldown = (
                 get_directus_rate_limiter().cooldown_remaining()
@@ -184,7 +190,7 @@ async def get_poule_classement(
                         "classement": cls_list,
                         "count": len(cls_list),
                         "degraded": False,
-                    }
+                    }, directus_attempted
             except Exception as e:
                 logger.debug(
                     "Fallback Meilisearch classement indisponible: %s", type(e).__name__
@@ -197,7 +203,7 @@ async def get_poule_classement(
                 "classement": [],
                 "count": 0,
                 "degraded": True,
-            }
+            }, True
         classement = (
             getattr(poule, "classement", None)
             or getattr(poule, "classements", [])
@@ -208,14 +214,14 @@ async def get_poule_classement(
             "nom": getattr(poule, "nom", "") or getattr(poule, "libelle", ""),
             "classement": classement,
             "count": len(classement),
-        }
+        }, False
 
-    result = await _poule_classement_cache.get_or_load(
+    result, is_degraded = await _poule_classement_cache.get_or_load(
         (id(client), directus_enabled, poule_id),
         _load,
-        should_cache=lambda val: not val.get("degraded", False),
+        should_cache=lambda pair: not pair[1] and not pair[0].get("degraded", False),
     )
-    if result.get("degraded"):
+    if is_degraded or result.get("degraded"):
         response.headers["Cache-Control"] = DEGRADED_CACHE_CONTROL
     else:
         response.headers["Cache-Control"] = match_aware_cache_control(300, 600)
@@ -261,7 +267,7 @@ async def get_competition_detail(
         }
 
     data, headers = await _competition_detail_cache.get_or_load(
-        (id(client), competition_id),
+        (id(client), DataSourcePipeline.is_directus_disabled(client), competition_id),
         _load,
         should_cache=lambda pair: (
             pair[0] is not None

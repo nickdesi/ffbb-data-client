@@ -304,7 +304,7 @@ async def test_asset_endpoint_etag_304_and_singleflight(
     assert fake_get.await_count == 1
     assert all(r.status_code == 200 and r.body == b"WEBP_BYTES" for r in resps)
     etag = resps[0].headers["ETag"]
-    assert etag == f'"{asset_uuid}"'
+    assert etag.startswith(f'"{asset_uuid}-') and etag.endswith('"')
 
     # Revalidation with matching ETag returns 304 Not Modified without body
     resp_304 = await assets_router.get_asset(
@@ -313,3 +313,177 @@ async def test_asset_endpoint_etag_304_and_singleflight(
     assert resp_304.status_code == 304
     assert resp_304.body == b""
     fake_get.assert_awaited_once()
+
+    # Updated bytes produce a different ETag so stale 304 is never returned
+    assets_router._asset_bytes_cache[asset_uuid] = (b"WEBP_BYTES_V2", "image/webp")
+    resp_v2 = await assets_router.get_asset(
+        _make_req(if_none_match=etag), asset_id=asset_uuid
+    )
+    assert resp_v2.status_code == 200
+    assert resp_v2.headers["ETag"] != etag
+
+
+@pytest.mark.asyncio
+async def test_asset_upstream_transient_errors_return_503_and_429(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+    from starlette.requests import Request as StarletteRequest
+
+    from ffbb_data_client.exceptions import FFBBRateLimitError
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    assets_router._asset_bytes_cache.clear()
+    assets_router._asset_inflight.clear()
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    monkeypatch.setattr(assets_router, "_load_local_logo", lambda _cid: None)
+
+    class _FakeClient:
+        api_ffbb_client = type("C", (), {"headers": {}, "async_cached_session": None})()
+
+    monkeypatch.setattr(assets_router, "get_client", lambda: _FakeClient())
+
+    req = StarletteRequest(
+        {"type": "http", "method": "GET", "path": "/", "headers": []}
+    )
+    asset_uuid = "22222222-3333-4444-5555-666666666666"
+
+    monkeypatch.setattr(
+        "ffbb_data_client.helpers.http_requests_utils.http_get_async",
+        AsyncMock(side_effect=RuntimeError("upstream timeout")),
+    )
+    with pytest.raises(HTTPException) as exc_503:
+        await assets_router.get_asset(req, asset_id=asset_uuid)
+    assert exc_503.value.status_code == 503
+    assert exc_503.value.headers == {"Cache-Control": "no-store"}
+
+    monkeypatch.setattr(
+        "ffbb_data_client.helpers.http_requests_utils.http_get_async",
+        AsyncMock(side_effect=FFBBRateLimitError("429", retry_after=9.0)),
+    )
+    with pytest.raises(HTTPException) as exc_429:
+        await assets_router.get_asset(req, asset_id=asset_uuid)
+    assert exc_429.value.status_code == 429
+    assert exc_429.value.headers is not None
+    assert exc_429.value.headers["Retry-After"] == "9"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_double_failure_returns_formatted_500(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    from ffbb_data_client.server.pipeline import DataSourcePipeline
+    from ffbb_data_client.utils.rate_limiter import get_directus_rate_limiter
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    get_directus_rate_limiter()._cooldown_until = 0.0
+
+    class FFBBDataClient:
+        pass
+
+    async def _fail_directus():
+        raise RuntimeError("Directus down")
+
+    async def _fail_meili():
+        raise RuntimeError("Meilisearch down")
+
+    with pytest.raises(HTTPException) as exc:
+        await DataSourcePipeline.resolve(
+            FFBBDataClient(),
+            meilisearch_fn=_fail_meili,
+            directus_fn=_fail_directus,
+            error_context="Erreur test double panne",
+        )
+    assert exc.value.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_get_poule_and_classement_do_not_cache_meilisearch_fallback(
+    monkeypatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import Response
+
+    from ffbb_data_client.server.cache import (
+        DEGRADED_CACHE_CONTROL,
+        _poule_classement_cache,
+        _poule_detail_cache,
+    )
+    from ffbb_data_client.server.routers import poules as poules_router
+    from ffbb_data_client.utils.rate_limiter import get_directus_rate_limiter
+
+    _poule_detail_cache.clear()
+    _poule_classement_cache.clear()
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    get_directus_rate_limiter()._cooldown_until = 0.0
+
+    directus_mock = AsyncMock(
+        side_effect=[
+            RuntimeError("Directus timeout"),
+            {"id": "123", "nom": "Directus OK", "classements": [{"id": 1}]},
+        ]
+    )
+
+    class _FakeClient:
+        get_poule_async = directus_mock
+
+    monkeypatch.setattr(poules_router, "get_client", lambda: _FakeClient())
+    monkeypatch.setattr(
+        "ffbb_data_client.helpers.meilisearch_fallback.poule_from_meilisearch",
+        AsyncMock(
+            return_value={
+                "id": "123",
+                "nom": "Meili stale",
+                "classements": [{"id": 99}],
+            }
+        ),
+    )
+
+    resp1 = Response()
+    out1 = await poules_router.get_poule(resp1, poule_id=123, competition_id=None)
+    assert out1["nom"] == "Meili stale"
+    assert resp1.headers["Cache-Control"] == DEGRADED_CACHE_CONTROL
+
+    # Second call must retry Directus because the fallback was not cached
+    resp2 = Response()
+    out2 = await poules_router.get_poule(resp2, poule_id=123, competition_id=None)
+    assert out2["nom"] == "Directus OK"
+    assert resp2.headers["Cache-Control"] != DEGRADED_CACHE_CONTROL
+    assert directus_mock.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_rencontre_cache_key_isolates_directus_mode(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from fastapi import Response
+
+    from ffbb_data_client.server.cache import _rencontre_detail_cache
+    from ffbb_data_client.server.routers import rencontres as rencontres_router
+    from ffbb_data_client.utils.rate_limiter import get_directus_rate_limiter
+
+    _rencontre_detail_cache.clear()
+    get_directus_rate_limiter()._cooldown_until = 0.0
+
+    class FFBBDataClient:
+        get_rencontre_async = AsyncMock(return_value={"id": "42", "source": "directus"})
+
+    client = FFBBDataClient()
+    monkeypatch.setattr(rencontres_router, "get_client", lambda: client)
+    monkeypatch.setattr(
+        "ffbb_data_client.helpers.meilisearch_fallback.rencontre_from_meilisearch",
+        AsyncMock(return_value={"id": "42", "source": "meilisearch"}),
+    )
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "0")
+    out_meili = await rencontres_router.get_rencontre_detail(
+        Response(), rencontre_id="42"
+    )
+    assert out_meili["source"] == "meilisearch"
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    out_directus = await rencontres_router.get_rencontre_detail(
+        Response(), rencontre_id="42"
+    )
+    assert out_directus["source"] == "directus"
