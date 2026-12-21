@@ -50,9 +50,11 @@ _SAFE_LOGO_FILENAME_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|png|jpg|jpeg|svg)$"
 )
 _asset_bytes_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+_asset_cache_meta: dict[str, tuple[float, tuple[str, int, int] | None]] = {}
 _asset_cache_lock = threading.RLock()
 _asset_inflight: dict[tuple[int, str], asyncio.Task[tuple[bytes, str] | None]] = {}
 _ASSET_CACHE_MAX = 512
+_ASSET_CACHE_TTL_S = 3600.0
 _LOCAL_LOGO_EXTS = (
     (".webp", "image/webp"),
     (".png", "image/png"),
@@ -75,7 +77,7 @@ def _national_logos_dir() -> Path:
     return _DEFAULT_NATIONAL_LOGOS_DIR
 
 
-def _load_logo_from_dir(directory: Path, clean_id: str) -> tuple[bytes, str] | None:
+def _find_logo_in_dir(directory: Path, clean_id: str) -> tuple[str, str] | None:
     if not directory.exists():
         return None
     base_str = str(directory.resolve())
@@ -84,9 +86,34 @@ def _load_logo_from_dir(directory: Path, clean_id: str) -> tuple[bytes, str] | N
         if not fullpath.startswith(base_str + os.sep):
             continue
         if os.path.isfile(fullpath):
-            with open(fullpath, "rb") as handle:
-                return handle.read(), media_type
+            return fullpath, media_type
     return None
+
+
+def _stat_local_logo(clean_id: str) -> tuple[str, int, int] | None:
+    """Retourne (chemin, mtime_ns, taille) du logo local actif, ou None."""
+    if not _ASSET_UUID_RE.match(clean_id):
+        return None
+    logos_dir: Path = api_attr("_LOGOS_DIR", _DEFAULT_LOGOS_DIR)
+    for directory in (logos_dir, _national_logos_dir()):
+        found = _find_logo_in_dir(directory, clean_id)
+        if found is not None:
+            fullpath, _ = found
+            try:
+                st = os.stat(fullpath)
+                return fullpath, st.st_mtime_ns, st.st_size
+            except OSError:
+                return None
+    return None
+
+
+def _load_logo_from_dir(directory: Path, clean_id: str) -> tuple[bytes, str] | None:
+    found = _find_logo_in_dir(directory, clean_id)
+    if found is None:
+        return None
+    fullpath, media_type = found
+    with open(fullpath, "rb") as handle:
+        return handle.read(), media_type
 
 
 def _load_local_logo(clean_id: str) -> tuple[bytes, str] | None:
@@ -169,6 +196,10 @@ async def sync_national_logos_once(
             return {"status": "unavailable", "http_status": resp.status_code}
 
         count = await asyncio.to_thread(_extract_national_tar, resp.content, target_dir)
+        if count > 0:
+            with _asset_cache_lock:
+                _asset_bytes_cache.clear()
+                _asset_cache_meta.clear()
         new_etag = resp.headers.get("etag", "").strip()
         if new_etag:
             etag_file.write_text(new_etag, encoding="utf-8")
@@ -228,8 +259,24 @@ async def get_asset(
 
     with _asset_cache_lock:
         cached_entry = _asset_bytes_cache.get(clean_id)
+        cached_meta = _asset_cache_meta.get(clean_id)
         if cached_entry is not None:
-            _asset_bytes_cache.move_to_end(clean_id)
+            is_stale = False
+            if cached_meta is not None:
+                expires_at, cached_file_sig = cached_meta
+                if time.monotonic() > expires_at:
+                    is_stale = True
+                elif (
+                    cached_file_sig is not None
+                    and _stat_local_logo(clean_id) != cached_file_sig
+                ):
+                    is_stale = True
+            if is_stale:
+                _asset_bytes_cache.pop(clean_id, None)
+                _asset_cache_meta.pop(clean_id, None)
+                cached_entry = None
+            else:
+                _asset_bytes_cache.move_to_end(clean_id)
 
     if cached_entry is not None:
         cached_bytes, cached_media = cached_entry
@@ -249,9 +296,11 @@ async def get_asset(
     last_error: Exception | None = None
     rate_limited_retry: float = 0.0
 
+    local_file_sig: tuple[str, int, int] | None = None
     local = _load_local_logo(clean_id)
     if local is not None:
         content_bytes, media_type = local
+        local_file_sig = _stat_local_logo(clean_id)
 
     if content_bytes is None:
         client = get_client()
@@ -333,8 +382,13 @@ async def get_asset(
 
     with _asset_cache_lock:
         _asset_bytes_cache[clean_id] = (content_bytes, media_type)
+        _asset_cache_meta[clean_id] = (
+            time.monotonic() + _ASSET_CACHE_TTL_S,
+            local_file_sig,
+        )
         while len(_asset_bytes_cache) > _ASSET_CACHE_MAX:
-            _asset_bytes_cache.popitem(last=False)
+            evicted_key, _ = _asset_bytes_cache.popitem(last=False)
+            _asset_cache_meta.pop(evicted_key, None)
 
     etag, resp_headers = _build_asset_headers(content_bytes, media_type)
 

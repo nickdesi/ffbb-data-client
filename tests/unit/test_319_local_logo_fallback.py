@@ -244,3 +244,66 @@ async def test_get_club_details_applies_logo_fallback_on_directus_dataclass():
     assert payload["logo"] == {"id": ORB_LOGO_UUID, "gradient_color": ""}
     # Ensure original dataclass instance was not mutated in place
     assert org_no_logo.logo is None
+
+
+@pytest.mark.asyncio
+async def test_get_asset_invalidates_memory_cache_when_local_logo_file_changes(
+    tmp_path, monkeypatch
+):
+    """Un remplacement réel de fichier local invalide le cache RAM et renouvelle l'ETag."""
+    from ffbb_data_client import api
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    logo_uuid = "33333333-4444-4555-8666-777777777777"
+    logo_file = tmp_path / f"{logo_uuid}.webp"
+    logo_file.write_bytes(b"RIFF0001WEBPV1")
+
+    assets_router._asset_bytes_cache.clear()
+    assets_router._asset_cache_meta.clear()
+    monkeypatch.setattr(api, "_LOGOS_DIR", tmp_path)
+    monkeypatch.setenv("FFBB_NATIONAL_LOGOS_DIR", str(tmp_path / "national"))
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        r1 = await ac.get(f"/api/v1/assets/{logo_uuid}")
+        assert r1.status_code == 200
+        assert r1.content == b"RIFF0001WEBPV1"
+        etag_v1 = r1.headers["etag"]
+
+        r1_304 = await ac.get(
+            f"/api/v1/assets/{logo_uuid}", headers={"If-None-Match": etag_v1}
+        )
+        assert r1_304.status_code == 304
+
+        # Remplacement effectif du logo sur disque (contenu et taille différents)
+        logo_file.write_bytes(b"RIFF0002WEBPV2_UPDATED")
+
+        r2 = await ac.get(
+            f"/api/v1/assets/{logo_uuid}", headers={"If-None-Match": etag_v1}
+        )
+        assert r2.status_code == 200
+        assert r2.content == b"RIFF0002WEBPV2_UPDATED"
+        etag_v2 = r2.headers["etag"]
+        assert etag_v2 != etag_v1
+
+        r2_304 = await ac.get(
+            f"/api/v1/assets/{logo_uuid}", headers={"If-None-Match": etag_v2}
+        )
+        assert r2_304.status_code == 304
+
+
+def test_parse_match_time_characterization():
+    """Vérifie la fidélité de _parse_match_time sur les formats valides, nuls et mal formés."""
+    from ffbb_data_client.server.routers.clubs import _parse_match_time
+
+    assert _parse_match_time("20:30", "2026-10-12T18:00:00") == "20:30"
+    assert _parse_match_time("20h30", "2026-10-12T18:00:00") == "20:30"
+    assert _parse_match_time("20", "2026-10-12T18:00:00") == "20:00"
+    # Valeurs vides / sentinelles -> repli sur date_raw (ISO ou SQL)
+    assert _parse_match_time("", "2026-10-12T18:45:00") == "18:45"
+    assert _parse_match_time("0", "2026-10-12T18:45:00") == "18:45"
+    assert _parse_match_time("00:00", "2026-10-12 19:15:00") == "19:15"
+    assert _parse_match_time("00h00", "2026-10-12T00:00:00") == ""
+    # Horaire non vide mais non reconnu -> ne doit PAS retomber sur date_raw
+    assert _parse_match_time("193", "2026-10-12T18:45:00") == ""
+    assert _parse_match_time("TBD", "2026-10-12 19:15:00") == ""

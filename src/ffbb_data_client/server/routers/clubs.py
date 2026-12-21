@@ -1104,6 +1104,7 @@ def _parse_match_time(horaire: str, date_raw: str) -> str:
             return f"{h_clean[:2]}:{h_clean[2:]}"
         if len(h_clean) == 2:
             return f"{h_clean}:00"
+        return ""
     if "T" in date_raw and len(date_raw) >= 16:
         time_part = date_raw[11:16]
         if time_part != "00:00":
