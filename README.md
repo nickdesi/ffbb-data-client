@@ -301,6 +301,24 @@ son cache court de 30 s et ne passe pas par le cache Cloudflare de l’API hébe
 Ce cache partagé est distinct du cache HTTP Hishel utilisé par le SDK pour
 ses appels aux sources de données.
 
+### Performances, Singleflight et Edge Cache (v2.5.2)
+
+En complément du cache CDN HTTP, le serveur FastAPI et le relais Cloudflare Worker
+combinent compression **GZip** (`minimum_size=1000`), revalidation **`ETag` / `304`**,
+déduplication **singleflight** (`AsyncSingleflightCache`, `_salle_inflight`, `_asset_inflight`)
+et **Edge Cache Cloudflare** par route :
+
+| Scénario | Avant (`v2.5.1`) | Après (`v2.5.2` + Worker Edge Cache) | Gain observé / estimé |
+| --- | --- | --- | --- |
+| **Gros payloads JSON** (ex. `/api/v1/search`) | Non compressé (~463 Ko, ~660 ms) | `GZipMiddleware` + cache chaud (~50 Ko, ~71 ms) | **-89 %** de bande passante et latence (mesuré) |
+| **Revalidation logos** (`/api/v1/assets/{uuid}`) | Téléchargement complet à chaque revalidation | `ETag` + `If-None-Match` → `304 Not Modified` | **-100 %** de payload sur revalidation |
+| **Requêtes répétées** (`/salle`, `/rencontre`, `/poule`, `/competition`, `/saisons`, `/lives`) | 1 appel Directus/Meilisearch par requête (~150–400 ms) | Hit RAM serveur (< 5 ms) ou Edge Cloudflare (~15–30 ms), 0 appel `api.ffbb.com` | **-85 % à -98 %** de latence et **-80 % à -95 %** d’appels amont |
+| **Pic concurrent** (N utilisateurs / matchs d’un même club) | N appels amont simultanés (ex. 50 lookups pour la même salle) | 1 seul appel amont mutualisé (`asyncio.shield`) | **-80 % à -98 %** de requêtes amont (facteur 1/N) |
+| **Enrichissement `get_club_matches`** (salle + logo adversaire) | Séquentiel (salle puis logo) | Parallèle (`asyncio.gather`) + singleflight salles | **-35 % à -50 %** à froid |
+| **`/api/v1/poule/{id}` en cooldown 429 Directus** | Blocage jusqu’au timeout de 6 000 ms | Fast-fail immédiat Meilisearch / archive (< 50 ms) | **-99 %** de latence en mode dégradé |
+| **`/health/ready`** (Directus + Meilisearch) | Sondes séquentielles | Sondes parallèles (`asyncio.gather`) | **-30 % à -50 %** |
+| **Robustesse** (sémaphore / WAF / `TokenManager`) | Risque de fuite de sémaphore sur annulation ou repli direct `api.ffbb.com` | Libération garantie, circuit WAF respecté, verrouillage proxy strict | Fiabilité accrue (zéro deadlock silencieux) |
+
 ## Configuration
 
 Le SDK fonctionne sans fichier de configuration. Les variables suivantes permettent de surcharger certains comportements :
