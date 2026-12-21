@@ -9,6 +9,7 @@ import asyncio
 import atexit
 import os
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ logger = get_secure_logger(__name__)
 
 _DEFAULT_CLIENT: httpx.Client | None = None
 _DEFAULT_ASYNC_CLIENT: httpx.AsyncClient | None = None
+_DEFAULT_CLIENT_LOCK = threading.Lock()
 
 # ⚡ Performance optimization: Connection limits to keep TLS sockets warm across calls
 _POOL_LIMITS = httpx.Limits(max_keepalive_connections=50, max_connections=200)
@@ -69,8 +71,10 @@ def get_configured_egress_proxy() -> str | None:
 def _get_default_client() -> httpx.Client:
     global _DEFAULT_CLIENT
     if _DEFAULT_CLIENT is None or _DEFAULT_CLIENT.is_closed:
-        proxy = get_configured_egress_proxy()
-        _DEFAULT_CLIENT = httpx.Client(limits=_POOL_LIMITS, proxy=proxy)
+        with _DEFAULT_CLIENT_LOCK:
+            if _DEFAULT_CLIENT is None or _DEFAULT_CLIENT.is_closed:
+                proxy = get_configured_egress_proxy()
+                _DEFAULT_CLIENT = httpx.Client(limits=_POOL_LIMITS, proxy=proxy)
     return _DEFAULT_CLIENT
 
 
@@ -328,6 +332,17 @@ def reset_host_waf_block(url_or_host: str) -> None:
     _waf_blocked_until.pop(host, None)
 
 
+def _is_waf_short_circuit(response: Any) -> bool:
+    """Return True if *response* is a synthetic 403 emitted by the open WAF circuit."""
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return False
+    try:
+        return bool(headers.get("x-ffbb-waf-circuit") == "open")
+    except Exception:
+        return False
+
+
 def _waf_short_circuit(method: str, url: str) -> Response | None:
     host = urlparse(url).netloc
     until = _waf_blocked_until.get(host)
@@ -339,7 +354,10 @@ def _waf_short_circuit(method: str, url: str) -> Response | None:
         return None
     return Response(
         403,
-        headers={"content-type": "text/html"},
+        headers={
+            "content-type": "text/html",
+            "x-ffbb-waf-circuit": "open",
+        },
         text="<html><body>BunnyCDN WAF circuit open</body></html>",
         request=httpx.Request(method, url),
     )

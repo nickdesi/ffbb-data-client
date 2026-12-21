@@ -104,3 +104,214 @@ def test_parse_retry_after_and_exception_metadata():
         _raise_for_status(resp)
     assert exc_info.value.status_code == 429
     assert exc_info.value.retry_after == pytest.approx(9.0)
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_acquire_cancellation_does_not_leak_semaphore():
+    import asyncio
+
+    limiter = DirectusRateLimiter(rate=10.0, burst=2, max_concurrency=1)
+    limiter.report_rate_limit(retry_after=5.0)
+
+    # Cancel twice while sleeping on cooldown (exceeds max_concurrency=1)
+    for _ in range(2):
+        task = asyncio.create_task(limiter.acquire())
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    # Clear cooldown and verify semaphore was NOT leaked (acquire succeeds immediately)
+    limiter._cooldown_until = 0.0
+    limiter._tokens = 2.0
+    await asyncio.wait_for(limiter.acquire(), timeout=0.5)
+    limiter.release()
+
+
+@pytest.mark.asyncio
+async def test_singleflight_organisme_isolates_caller_cancellation():
+    import asyncio
+
+    from ffbb_data_client.server import cache as server_cache
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    class _FakeClient:
+        async def get_organisme_async(self, oid: int):
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return {"id": oid, "nom": "Club Test"}
+
+    server_cache._org_cache._cache.clear()
+    client = _FakeClient()
+
+    t1 = asyncio.create_task(server_cache.get_cached_organisme_async(client, 999991))
+    await started.wait()
+    t2 = asyncio.create_task(server_cache.get_cached_organisme_async(client, 999991))
+    await asyncio.sleep(0.01)
+
+    # Cancelling caller 1 must NOT abort the shared fetch for caller 2
+    t1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t1
+
+    release.set()
+    res2 = await asyncio.wait_for(t2, timeout=1.0)
+    assert res2 == {"id": 999991, "nom": "Club Test"}
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_poule_endpoint_fast_fails_during_directus_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from fastapi import Response as FastAPIResponse
+
+    from ffbb_data_client.server.routers import poules as poules_router
+    from ffbb_data_client.utils.rate_limiter import get_directus_rate_limiter
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    directus_called = False
+
+    class FFBBDataClient:
+        async def get_poule_async(self, poule_id: int, fields=None):
+            nonlocal directus_called
+            directus_called = True
+            return None
+
+    async def _fake_poule_meili(poule_id: int, competition_id=None):
+        return {
+            "id": str(poule_id),
+            "nom": "Poule Fallback",
+            "rencontres": [],
+            "classements": [{"position": 1}],
+        }
+
+    limiter = get_directus_rate_limiter()
+    old_until = limiter._cooldown_until
+    try:
+        limiter._cooldown_until = time.monotonic() + 30.0
+        monkeypatch.setattr(poules_router, "get_client", lambda: FFBBDataClient())
+        monkeypatch.setattr(
+            "ffbb_data_client.helpers.meilisearch_fallback.poule_from_meilisearch",
+            _fake_poule_meili,
+        )
+
+        resp = FastAPIResponse()
+        data = await poules_router.get_poule(resp, poule_id=123456, competition_id=None)
+        assert directus_called is False
+        assert data["nom"] == "Poule Fallback"
+
+        resp_cls = FastAPIResponse()
+        cls_data = await poules_router.get_poule_classement(resp_cls, poule_id=123456)
+        assert directus_called is False
+        assert cls_data["count"] == 1
+    finally:
+        limiter._cooldown_until = old_until
+
+
+@pytest.mark.asyncio
+async def test_salle_resolution_coalesces_concurrent_requests():
+    import asyncio
+    from types import SimpleNamespace
+
+    from ffbb_data_client.server import cache as server_cache
+    from ffbb_data_client.server.routers import clubs as clubs_router
+
+    calls = 0
+
+    class _FakeClient:
+        async def get_salle_async(self, sid: str):
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.03)
+            return SimpleNamespace(
+                libelle="Maison des Sports",
+                adresse="Place des Bughes",
+                codePostal="63000",
+                ville="Clermont-Ferrand",
+            )
+
+    server_cache._salle_cache._cache.clear()
+    client = _FakeClient()
+
+    results = await asyncio.gather(
+        *(
+            clubs_router.resolve_exact_salle_address_async(
+                client, salle_id="999888", org_id="9326"
+            )
+            for _ in range(10)
+        )
+    )
+    assert calls == 1
+    assert all("Maison des Sports" in r for r in results)
+
+
+@pytest.mark.asyncio
+async def test_asset_endpoint_etag_304_and_singleflight(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import asyncio
+
+    from starlette.requests import Request as StarletteRequest
+
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    asset_uuid = "11111111-2222-3333-4444-555555555555"
+    assets_router._asset_bytes_cache.pop(asset_uuid, None)
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    monkeypatch.setattr(assets_router, "_load_local_logo", lambda _cid: None)
+
+    calls = 0
+
+    class _FakeApiClient:
+        headers = {"user-agent": "FFBB/test"}
+        async_cached_session = None
+
+    class _FakeClient:
+        api_ffbb_client = _FakeApiClient()
+
+    async def _fake_http_get_async(url: str, headers: dict, cached_session=None):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.03)
+        return Response(
+            200,
+            content=b"WEBP_BYTES",
+            headers={"content-type": "image/webp"},
+            request=Request("GET", url),
+        )
+
+    monkeypatch.setattr(assets_router, "get_client", lambda: _FakeClient())
+    monkeypatch.setattr(
+        "ffbb_data_client.helpers.http_requests_utils.http_get_async",
+        _fake_http_get_async,
+    )
+
+    def _make_req(if_none_match: str | None = None) -> StarletteRequest:
+        raw_headers = []
+        if if_none_match is not None:
+            raw_headers.append((b"if-none-match", if_none_match.encode()))
+        return StarletteRequest(
+            {"type": "http", "method": "GET", "path": "/", "headers": raw_headers}
+        )
+
+    resps = await asyncio.gather(
+        *(assets_router.get_asset(_make_req(), asset_id=asset_uuid) for _ in range(5))
+    )
+    assert calls == 1
+    assert all(r.status_code == 200 and r.body == b"WEBP_BYTES" for r in resps)
+    etag = resps[0].headers["ETag"]
+    assert etag == f'"{asset_uuid}"'
+
+    # Revalidation with matching ETag returns 304 Not Modified without body
+    resp_304 = await assets_router.get_asset(
+        _make_req(if_none_match=etag), asset_id=asset_uuid
+    )
+    assert resp_304.status_code == 304
+    assert resp_304.body == b""
+    assert calls == 1

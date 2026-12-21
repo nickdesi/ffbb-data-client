@@ -7,7 +7,12 @@ from typing import Any
 from fastapi import APIRouter, Response
 from fastapi import Path as PathParam
 
-from ..cache import match_aware_cache_control
+from ..cache import (
+    DEGRADED_CACHE_CONTROL,
+    _rencontre_detail_cache,
+    _salle_detail_cache,
+    match_aware_cache_control,
+)
 from ..compat import api_attr
 from ..pipeline import DataSourcePipeline
 
@@ -45,16 +50,37 @@ async def get_rencontre_detail(
     from ...helpers.meilisearch_fallback import rencontre_from_meilisearch
 
     client = get_client()
-    return await DataSourcePipeline.resolve(
-        client,
-        meilisearch_fn=lambda: rencontre_from_meilisearch(rencontre_id),
-        directus_fn=lambda: client.get_rencontre_async(rencontre_id),
-        not_found_detail=f"Rencontre {rencontre_id} introuvable.",
-        error_context="Erreur interne lors de la récupération de la rencontre",
-        cache_control=match_aware_cache_control(180, 600),
-        data_source_header="meilisearch-rencontre",
-        response=response,
+    cache_control = match_aware_cache_control(180, 600)
+
+    async def _load() -> tuple[Any, dict[str, str]]:
+        hdr_capture = Response()
+        data = await DataSourcePipeline.resolve(
+            client,
+            meilisearch_fn=lambda: rencontre_from_meilisearch(rencontre_id),
+            directus_fn=lambda: client.get_rencontre_async(rencontre_id),
+            not_found_detail=f"Rencontre {rencontre_id} introuvable.",
+            error_context="Erreur interne lors de la récupération de la rencontre",
+            cache_control=cache_control,
+            data_source_header="meilisearch-rencontre",
+            response=hdr_capture,
+        )
+        return data, {
+            k: v
+            for k, v in hdr_capture.headers.items()
+            if k.lower() in ("cache-control", "x-ffbb-data-source")
+        }
+
+    data, headers = await _rencontre_detail_cache.get_or_load(
+        (id(client), rencontre_id),
+        _load,
+        should_cache=lambda pair: (
+            pair[0] is not None
+            and pair[1].get("cache-control") != DEGRADED_CACHE_CONTROL
+        ),
     )
+    for k, v in headers.items():
+        response.headers[k] = v
+    return data
 
 
 @router.get(
@@ -76,12 +102,32 @@ async def get_salle_detail(
     from ...helpers.meilisearch_fallback import salle_from_meilisearch
 
     client = get_client()
-    return await DataSourcePipeline.resolve(
-        client,
-        meilisearch_fn=lambda: salle_from_meilisearch(salle_id),
-        directus_fn=lambda: client.get_salle_async(salle_id),
-        not_found_detail=f"Salle {salle_id} introuvable.",
-        error_context="Erreur interne lors de la récupération de la salle",
-        cache_control="public, max-age=86400, stale-while-revalidate=3600",
-        response=response,
+
+    async def _load() -> tuple[Any, dict[str, str]]:
+        hdr_capture = Response()
+        data = await DataSourcePipeline.resolve(
+            client,
+            meilisearch_fn=lambda: salle_from_meilisearch(salle_id),
+            directus_fn=lambda: client.get_salle_async(salle_id),
+            not_found_detail=f"Salle {salle_id} introuvable.",
+            error_context="Erreur interne lors de la récupération de la salle",
+            cache_control="public, max-age=86400, stale-while-revalidate=3600",
+            response=hdr_capture,
+        )
+        return data, {
+            k: v
+            for k, v in hdr_capture.headers.items()
+            if k.lower() in ("cache-control", "x-ffbb-data-source")
+        }
+
+    data, headers = await _salle_detail_cache.get_or_load(
+        (id(client), salle_id),
+        _load,
+        should_cache=lambda pair: (
+            pair[0] is not None
+            and pair[1].get("cache-control") != DEGRADED_CACHE_CONTROL
+        ),
     )
+    for k, v in headers.items():
+        response.headers[k] = v
+    return data

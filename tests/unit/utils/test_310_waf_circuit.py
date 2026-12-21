@@ -656,3 +656,66 @@ def test_watchdog_thresholds_scale_for_multiworker(
     monkeypatch.setattr(api.os, "getppid", lambda: 1)
     monkeypatch.setattr(multiprocessing, "parent_process", object)
     assert api._resolve_watchdog_thresholds_mb() == (216.0, 300.0)
+
+
+@pytest.mark.asyncio
+async def test_open_waf_circuit_skips_fallback_ua_rotation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once WAF circuit is open, http_get/http_get_async must not rotate UAs or hit network."""
+    import time
+
+    import ffbb_data_client.utils.retry_utils as ru
+    from ffbb_data_client.helpers.http_requests_utils import http_get, http_get_async
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    ru.reset_waf_circuit()
+    calls = 0
+
+    class _FakeSyncClient:
+        def get(self, url: str, **kwargs):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(
+                403,
+                headers={"content-type": "text/html"},
+                text="<html><body>BunnyCDN blocked</body></html>",
+                request=httpx.Request("GET", url),
+            )
+
+    class _FakeAsyncClient:
+        async def get(self, url: str, **kwargs):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(
+                403,
+                headers={"content-type": "text/html"},
+                text="<html><body>BunnyCDN blocked</body></html>",
+                request=httpx.Request("GET", url),
+            )
+
+    url = "https://waf-circuit-no-bypass.example.com/items/test"
+    try:
+        # Simulate already-open circuit
+        ru._waf_blocked_until["waf-circuit-no-bypass.example.com"] = (
+            time.monotonic() + 30.0
+        )
+        r_sync = http_get(
+            url,
+            {"user-agent": "TestAgent/1.0"},
+            cached_session=_FakeSyncClient(),  # type: ignore[arg-type]
+        )
+        assert r_sync.status_code == 403
+        assert r_sync.headers.get("x-ffbb-waf-circuit") == "open"
+        assert calls == 0
+
+        r_async = await http_get_async(
+            url,
+            {"user-agent": "TestAgent/1.0"},
+            cached_session=_FakeAsyncClient(),  # type: ignore[arg-type]
+        )
+        assert r_async.status_code == 403
+        assert r_async.headers.get("x-ffbb-waf-circuit") == "open"
+        assert calls == 0
+    finally:
+        ru.reset_waf_circuit()

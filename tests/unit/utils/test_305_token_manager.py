@@ -6,6 +6,8 @@ import os
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from ffbb_data_client import FFBBResponseValidationError, FFBBTokens, TokenManager
 from ffbb_data_client.config import (
     DEFAULT_FALLBACK_API_TOKEN,
@@ -307,6 +309,55 @@ class Test020TokenManagerIntegration(unittest.TestCase):
                 os.environ[ENV_API_TOKEN] = original_api
             if original_ms:
                 os.environ[ENV_MEILISEARCH_TOKEN] = original_ms
+
+
+def test_proxy_mode_never_falls_back_to_direct_ffbb_origins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When a Cloudflare Worker proxy is configured, TokenManager must never probe raw api.ffbb.com."""
+    from unittest.mock import patch
+
+    import httpx
+
+    worker_url = "https://ffbb-directus-proxy.example.workers.dev/"
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    monkeypatch.setenv("API_FFBB_BASE_URL", worker_url)
+    monkeypatch.setenv("FFBB_DIRECTUS_PROXY_SECRET", "top-secret")
+    monkeypatch.delenv(ENV_API_TOKEN, raising=False)
+    monkeypatch.delenv(ENV_MEILISEARCH_TOKEN, raising=False)
+    TokenManager.clear_discovered_origin()
+
+    called_urls: list[str] = []
+    web_probe_called = False
+
+    def _fake_request(method: str, url: str, headers: dict, **kwargs):
+        called_urls.append(url)
+        return httpx.Response(
+            502, text="Bad Gateway", request=httpx.Request(method, url)
+        )
+
+    def _fake_probe():
+        nonlocal web_probe_called
+        web_probe_called = True
+        return {"healthy_directus_urls": ["https://api.ffbb.com/"]}
+
+    with (
+        patch(
+            "ffbb_data_client.utils.token_manager.make_http_request_with_retry",
+            side_effect=_fake_request,
+        ),
+        patch(
+            "ffbb_data_client.utils.web_probe.probe_ffbb_web_origins",
+            side_effect=_fake_probe,
+        ),
+    ):
+        tokens = TokenManager.get_tokens()
+
+    assert tokens.api_token
+    assert tokens.meilisearch_token
+    assert called_urls, "Worker URL should have been attempted"
+    assert all(u.startswith(worker_url) for u in called_urls), called_urls
+    assert web_probe_called is False
 
 
 if __name__ == "__main__":

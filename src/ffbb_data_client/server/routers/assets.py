@@ -7,16 +7,18 @@ import io
 import os
 import re
 import tarfile
+import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi import Path as PathParam
 
 from ...config import API_FFBB_BASE_URL
+from ...utils.rate_limiter import get_directus_rate_limiter
 from ...utils.secure_logging import get_secure_logger
 from ..compat import api_attr
 from ..pipeline import DataSourcePipeline
@@ -46,7 +48,9 @@ _SAFE_LOGO_FILENAME_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|png|jpg|jpeg|svg)$"
 )
 _asset_bytes_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
-_ASSET_CACHE_MAX = 256
+_asset_cache_lock = threading.RLock()
+_asset_inflight: dict[tuple[int, str], asyncio.Task[tuple[bytes, str] | None]] = {}
+_ASSET_CACHE_MAX = 512
 _LOCAL_LOGO_EXTS = (
     (".webp", "image/webp"),
     (".png", "image/png"),
@@ -195,6 +199,7 @@ async def _national_logos_sync_loop() -> None:
     response_description="Image binaire du logo de club ou de compétition",
 )
 async def get_asset(
+    request: Request,
     asset_id: str = PathParam(
         ...,
         description="UUID de l'asset FFBB Directus",
@@ -206,15 +211,26 @@ async def get_asset(
     if not _ASSET_UUID_RE.match(clean_id):
         raise HTTPException(status_code=400, detail="Identifiant d'asset invalide.")
 
-    if clean_id in _asset_bytes_cache:
-        _asset_bytes_cache.move_to_end(clean_id)
-        cached_bytes, cached_media = _asset_bytes_cache[clean_id]
-        asset_headers = {
-            "Cache-Control": "public, max-age=31536000, immutable",
-            "Access-Control-Allow-Origin": "*",
-        }
+    etag = f'"{clean_id}"'
+    if_none_match = request.headers.get("if-none-match", "")
+    base_headers = {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "Access-Control-Allow-Origin": "*",
+        "ETag": etag,
+    }
+
+    with _asset_cache_lock:
+        cached_entry = _asset_bytes_cache.get(clean_id)
+        if cached_entry is not None:
+            _asset_bytes_cache.move_to_end(clean_id)
+
+    if cached_entry is not None:
+        cached_bytes, cached_media = cached_entry
+        asset_headers = dict(base_headers)
         if cached_media == "image/svg+xml":
             asset_headers["Content-Security-Policy"] = "sandbox"
+        if if_none_match and etag in if_none_match:
+            return Response(status_code=304, headers=asset_headers)
         return Response(
             content=cached_bytes,
             media_type=cached_media,
@@ -233,9 +249,16 @@ async def get_asset(
 
     if content_bytes is None:
         client = get_client()
-        if not DataSourcePipeline.is_directus_disabled(client):
-            url = f"{API_FFBB_BASE_URL}assets/{clean_id}"
-            try:
+        is_real_client = type(client).__name__ == "FFBBDataClient"
+        in_cooldown = (
+            is_real_client and get_directus_rate_limiter().cooldown_remaining() > 0
+        )
+        if not DataSourcePipeline.is_directus_disabled(client) and not in_cooldown:
+            inflight_key = (id(asyncio.get_running_loop()), clean_id)
+            existing = _asset_inflight.get(inflight_key)
+
+            async def _fetch_upstream() -> tuple[bytes, str] | None:
+                url = f"{API_FFBB_BASE_URL}assets/{clean_id}"
                 resp = await http_get_async(
                     url,
                     client.api_ffbb_client.headers,
@@ -248,8 +271,29 @@ async def get_asset(
                         .strip()
                     )
                     if mt.startswith("image/"):
-                        content_bytes = resp.content
-                        media_type = mt
+                        return resp.content, mt
+                return None
+
+            if existing is not None and not existing.done():
+                task = existing
+            else:
+                task = asyncio.create_task(_fetch_upstream())
+                _asset_inflight[inflight_key] = task
+
+                def _cleanup(
+                    done_task: asyncio.Task[tuple[bytes, str] | None],
+                ) -> None:
+                    if _asset_inflight.get(inflight_key) is done_task:
+                        _asset_inflight.pop(inflight_key, None)
+                    if not done_task.cancelled():
+                        done_task.exception()
+
+                task.add_done_callback(_cleanup)
+
+            try:
+                fetched = await asyncio.shield(task)
+                if fetched is not None:
+                    content_bytes, media_type = fetched
             except Exception as e:
                 last_error = e
 
@@ -261,16 +305,17 @@ async def get_asset(
             ) from last_error
         raise HTTPException(status_code=404, detail="Asset introuvable.")
 
-    _asset_bytes_cache[clean_id] = (content_bytes, media_type)
-    while len(_asset_bytes_cache) > _ASSET_CACHE_MAX:
-        _asset_bytes_cache.popitem(last=False)
+    with _asset_cache_lock:
+        _asset_bytes_cache[clean_id] = (content_bytes, media_type)
+        while len(_asset_bytes_cache) > _ASSET_CACHE_MAX:
+            _asset_bytes_cache.popitem(last=False)
 
-    resp_headers = {
-        "Cache-Control": "public, max-age=31536000, immutable",
-        "Access-Control-Allow-Origin": "*",
-    }
+    resp_headers = dict(base_headers)
     if media_type == "image/svg+xml":
         resp_headers["Content-Security-Policy"] = "sandbox"
+
+    if if_none_match and etag in if_none_match:
+        return Response(status_code=304, headers=resp_headers)
 
     return Response(
         content=content_bytes,

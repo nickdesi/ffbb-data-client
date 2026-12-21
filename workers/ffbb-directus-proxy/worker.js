@@ -1,6 +1,27 @@
 const UPSTREAM_ORIGIN = "https://api.ffbb.com";
 const ALLOWED_PREFIXES = ["/items/", "/assets/", "/json/", "/server/"];
 const DEFAULT_UA = "FFBB/2.4.1 (Linux; U; Android 14; com.ffbb.ffbb; Build/2412)";
+const UPSTREAM_TIMEOUT_MS = 12000;
+
+function edgeCacheTtlByStatus(pathname) {
+  if (pathname.startsWith("/assets/")) {
+    return { "200-299": 86400, 404: 300, "400-599": 0 };
+  }
+  if (pathname.startsWith("/json/lives")) {
+    return { "200-299": 15, "400-599": 0 };
+  }
+  if (
+    pathname.startsWith("/items/ffbbserver_salles") ||
+    pathname.startsWith("/items/ffbbserver_saisons") ||
+    pathname.startsWith("/items/ffbbserver_competitions")
+  ) {
+    return { "200-299": 600, "400-599": 0 };
+  }
+  if (pathname.startsWith("/items/")) {
+    return { "200-299": 60, "400-599": 0 };
+  }
+  return { "200-299": 30, "400-599": 0 };
+}
 
 function timingSafeEqual(a, b) {
   if (!a || !b || a.length !== b.length) return false;
@@ -77,11 +98,39 @@ export default {
     if (ifModifiedSince)
       upstreamHeaders.set("if-modified-since", ifModifiedSince);
 
-    const upstreamResp = await fetch(upstreamUrl, {
+    const fetchInit = {
       method: request.method,
       headers: upstreamHeaders,
       redirect: "follow",
-    });
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    };
+    if (request.method === "GET") {
+      fetchInit.cf = {
+        cacheEverything: true,
+        cacheTtlByStatus: edgeCacheTtlByStatus(url.pathname),
+      };
+    }
+
+    let upstreamResp;
+    try {
+      upstreamResp = await fetch(upstreamUrl, fetchInit);
+    } catch (err) {
+      const isTimeout = err && err.name === "TimeoutError";
+      return new Response(
+        JSON.stringify({
+          error: isTimeout ? "Gateway Timeout" : "Bad Gateway",
+          upstream: "api.ffbb.com",
+        }),
+        {
+          status: isTimeout ? 504 : 502,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "x-proxy-by": "ffbb-directus-worker",
+          },
+        }
+      );
+    }
 
     const respHeaders = new Headers();
     for (const h of [

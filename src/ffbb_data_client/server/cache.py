@@ -7,8 +7,9 @@ import math
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -16,6 +17,9 @@ from fastapi import HTTPException
 from ..utils.secure_logging import get_request_id, get_secure_logger
 
 logger = get_secure_logger("ffbb_data_client.api")
+
+_T = TypeVar("_T")
+_MISSING = object()
 
 _PARIS_TZ = ZoneInfo("Europe/Paris")
 # Heure d'ouverture du créneau de match par jour (vendredi=4 → dimanche=6) ;
@@ -167,11 +171,76 @@ class LRUCache:
     def __setitem__(self, key: Any, value: Any) -> None:
         self.set(key, value)
 
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._cache)
+
+
+class AsyncSingleflightCache:
+    """Bounded TTL LRU cache with per-loop singleflight coalescing and shield isolation."""
+
+    def __init__(self, maxsize: int = 256, default_ttl: float = 300.0) -> None:
+        self._lru = LRUCache(maxsize=maxsize, default_ttl=default_ttl)
+        self._inflight: dict[tuple[int, Any], asyncio.Task[Any]] = {}
+
+    def __len__(self) -> int:
+        return len(self._lru)
+
+    def clear(self) -> None:
+        with self._lru._lock:
+            self._lru._cache.clear()
+
+    async def get_or_load(
+        self,
+        key: Any,
+        loader: Callable[[], Awaitable[_T]],
+        *,
+        ttl: float | None = None,
+        should_cache: Callable[[_T], bool] | None = None,
+    ) -> _T:
+        cached = self._lru.get(key, _MISSING)
+        if cached is not _MISSING:
+            return cached  # type: ignore[no-any-return]
+
+        inflight_key = (id(asyncio.get_running_loop()), key)
+        existing = self._inflight.get(inflight_key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
+
+        async def _run() -> _T:
+            value = await loader()
+            ok = (
+                should_cache(value) if should_cache is not None else (value is not None)
+            )
+            if ok:
+                self._lru.set(key, value, ttl=ttl)
+            return value
+
+        task: asyncio.Task[_T] = asyncio.create_task(_run())
+        self._inflight[inflight_key] = task
+
+        def _cleanup(done_task: asyncio.Task[Any]) -> None:
+            if self._inflight.get(inflight_key) is done_task:
+                self._inflight.pop(inflight_key, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task.add_done_callback(_cleanup)
+        return await asyncio.shield(task)
+
 
 _org_cache = LRUCache(maxsize=256, default_ttl=1800.0)
 _logo_cache = LRUCache(maxsize=512, default_ttl=3600.0)
 _salle_cache = LRUCache(maxsize=512, default_ttl=3600.0)
 _org_inflight: dict[tuple[int, int], asyncio.Task[Any]] = {}
+
+_salle_detail_cache = AsyncSingleflightCache(maxsize=512, default_ttl=3600.0)
+_rencontre_detail_cache = AsyncSingleflightCache(maxsize=512, default_ttl=60.0)
+_poule_detail_cache = AsyncSingleflightCache(maxsize=256, default_ttl=120.0)
+_poule_classement_cache = AsyncSingleflightCache(maxsize=256, default_ttl=120.0)
+_competition_detail_cache = AsyncSingleflightCache(maxsize=256, default_ttl=1800.0)
+_saisons_cache = AsyncSingleflightCache(maxsize=8, default_ttl=3600.0)
+_lives_cache = AsyncSingleflightCache(maxsize=4, default_ttl=15.0)
 
 
 def get_cached_organisme(client: Any, org_id: Any) -> Any:
@@ -208,7 +277,7 @@ async def get_cached_organisme_async(client: Any, org_id: Any) -> Any:
     inflight = _org_inflight.get(key)
     if inflight is not None and not inflight.done():
         try:
-            return await inflight
+            return await asyncio.shield(inflight)
         except Exception:
             return None
 
@@ -220,10 +289,15 @@ async def get_cached_organisme_async(client: Any, org_id: Any) -> Any:
 
     task = asyncio.create_task(_fetch())
     _org_inflight[key] = task
+
+    def _cleanup(done_task: asyncio.Task[Any]) -> None:
+        if _org_inflight.get(key) is done_task:
+            _org_inflight.pop(key, None)
+        if not done_task.cancelled():
+            done_task.exception()
+
+    task.add_done_callback(_cleanup)
     try:
-        return await task
+        return await asyncio.shield(task)
     except Exception:
         return None
-    finally:
-        if _org_inflight.get(key) is task:
-            _org_inflight.pop(key, None)

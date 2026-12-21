@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
@@ -33,6 +34,7 @@ from ..utils.retry_utils import (
     RetryConfig,
     TimeoutConfig,
     _is_bunnycdn_block,
+    _is_waf_short_circuit,
     make_http_request_with_retry,
     make_http_request_with_retry_async,
     parse_retry_after,
@@ -105,6 +107,35 @@ def _sanitize_url(url: str) -> str:
 def close_default_clients() -> None:
     """Ferme le pool de clients partagé (délégué à retry_utils)."""
     _close_shared_clients()
+
+
+_token_refresh_locks: dict[int, asyncio.Lock] = {}
+
+
+def _get_token_refresh_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _token_refresh_locks.get(loop_id)
+    if lock is None:
+        if len(_token_refresh_locks) > 8:
+            _token_refresh_locks.clear()
+        lock = asyncio.Lock()
+        _token_refresh_locks[loop_id] = lock
+    return lock
+
+
+async def _handle_token_refresh_async(
+    url: str, headers: dict[str, str], debug: bool = False
+) -> bool:
+    """Non-blocking token refresh with single-flight coalescing per event loop."""
+    if "Authorization" not in headers:
+        return False
+    original_auth = headers.get("Authorization")
+    async with _get_token_refresh_lock():
+        # Si une coroutine concurrente a déjà rafraîchi ce même dict d'en-têtes,
+        # inutile de relancer un appel réseau.
+        if headers.get("Authorization") != original_auth:
+            return True
+        return await asyncio.to_thread(_handle_token_refresh, url, headers, debug)
 
 
 def _handle_token_refresh(
@@ -230,7 +261,11 @@ def http_get(
         debug=debug,
     )
 
-    if response.status_code == 403 and _is_bunnycdn_block(response):
+    if (
+        response.status_code == 403
+        and _is_bunnycdn_block(response)
+        and not _is_waf_short_circuit(response)
+    ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
 
@@ -334,7 +369,11 @@ def http_post(
         debug=debug,
     )
 
-    if response.status_code == 403 and _is_bunnycdn_block(response):
+    if (
+        response.status_code == 403
+        and _is_bunnycdn_block(response)
+        and not _is_waf_short_circuit(response)
+    ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
 
@@ -510,7 +549,11 @@ async def http_get_async(
         debug=debug,
     )
 
-    if response.status_code == 403 and _is_bunnycdn_block(response):
+    if (
+        response.status_code == 403
+        and _is_bunnycdn_block(response)
+        and not _is_waf_short_circuit(response)
+    ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
 
@@ -547,7 +590,7 @@ async def http_get_async(
         and "Authorization" in headers
         and not _is_bunnycdn_block(response)
     ):
-        if _handle_token_refresh(url, headers, debug):
+        if await _handle_token_refresh_async(url, headers, debug):
             response = await make_http_request_with_retry_async(
                 "GET",
                 url,
@@ -633,7 +676,11 @@ async def http_post_async(
         debug=debug,
     )
 
-    if response.status_code == 403 and _is_bunnycdn_block(response):
+    if (
+        response.status_code == 403
+        and _is_bunnycdn_block(response)
+        and not _is_waf_short_circuit(response)
+    ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
 
@@ -671,7 +718,7 @@ async def http_post_async(
         and "Authorization" in headers
         and not _is_bunnycdn_block(response)
     ):
-        if _handle_token_refresh(url, headers, debug):
+        if await _handle_token_refresh_async(url, headers, debug):
             response = await make_http_request_with_retry_async(
                 "POST",
                 url,

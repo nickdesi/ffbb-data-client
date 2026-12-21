@@ -15,6 +15,7 @@ from ..config import (
     API_FFBB_BASE_URL,
     DEFAULT_FALLBACK_API_TOKEN,
     DEFAULT_FALLBACK_MEILISEARCH_TOKEN,
+    DIRECTUS_HOSTS,
     ENDPOINT_CONFIGURATION,
     ENV_API_TOKEN,
     ENV_MEILISEARCH_TOKEN,
@@ -151,24 +152,39 @@ class TokenManager:
             )
 
     @staticmethod
+    def _is_proxy_mode(base_url: str) -> bool:
+        """Return True when Directus traffic is routed through a custom Worker/proxy."""
+        if get_directus_proxy_headers():
+            return True
+        return not any(host in base_url for host in DIRECTUS_HOSTS)
+
+    @staticmethod
     def _fetch_configuration(
         _cache_config: CacheConfig | None = None,
     ) -> GetConfigurationResponse:
         """Fetch configuration without persisting its bearer tokens in HTTP cache."""
         from .retry_utils import _is_bunnycdn_block, reset_host_waf_block
 
+        configured_base = (
+            os.getenv("API_FFBB_BASE_URL", API_FFBB_BASE_URL).strip().rstrip("/") + "/"
+        )
+        proxy_mode = TokenManager._is_proxy_mode(configured_base)
+
         candidate_hosts: list[str] = []
-        if TokenManager._discovered_healthy_origin:
-            candidate_hosts.append(TokenManager._discovered_healthy_origin)
-        for h in [
-            API_FFBB_BASE_URL,
-            "https://api.ffbb.com/",
-            "https://api.ffbb.app/",
-            "https://bo.ffbb.com/",
-            "https://bo.ffbb.app/",
-        ]:
-            if h not in candidate_hosts:
-                candidate_hosts.append(h)
+        if proxy_mode:
+            candidate_hosts.append(configured_base)
+        else:
+            if TokenManager._discovered_healthy_origin:
+                candidate_hosts.append(TokenManager._discovered_healthy_origin)
+            for h in [
+                configured_base,
+                "https://api.ffbb.com/",
+                "https://api.ffbb.app/",
+                "https://bo.ffbb.com/",
+                "https://bo.ffbb.app/",
+            ]:
+                if h not in candidate_hosts:
+                    candidate_hosts.append(h)
         urls_to_try: list[str] = []
         for h in candidate_hosts:
             u = f"{h.rstrip('/')}/{ENDPOINT_CONFIGURATION}"
@@ -181,7 +197,7 @@ class TokenManager:
         for config_url in urls_to_try:
             proxy_headers = (
                 get_directus_proxy_headers()
-                if config_url.startswith(API_FFBB_BASE_URL)
+                if config_url.startswith(configured_base)
                 else {}
             )
             for ua in candidate_user_agents:
@@ -249,57 +265,63 @@ class TokenManager:
                     continue
 
         # Ultimate autonomous fallback: probe official ffbb.com Next.js bundles for live origins
-        try:
-            from .web_probe import probe_ffbb_web_origins
+        # Disabled in Worker/proxy mode so we never contact raw api.ffbb.com origins directly.
+        if not proxy_mode:
+            try:
+                from .web_probe import probe_ffbb_web_origins
 
-            probe_res = probe_ffbb_web_origins()
-            discovered_candidates = [
-                cand
-                for cand in probe_res.get("healthy_directus_urls", [])
-                if cand not in candidate_hosts
-            ]
-            if discovered_candidates:
-                logger.info(
-                    "Attempting autonomous fallback via %d live origins discovered from Next.js web bundle: %s",
-                    len(discovered_candidates),
-                    discovered_candidates,
-                )
-                for cand_host in discovered_candidates:
-                    discovered_config_url = (
-                        f"{cand_host.rstrip('/')}/{ENDPOINT_CONFIGURATION}"
+                probe_res = probe_ffbb_web_origins()
+                discovered_candidates = [
+                    cand
+                    for cand in probe_res.get("healthy_directus_urls", [])
+                    if cand not in candidate_hosts
+                ]
+                if discovered_candidates:
+                    logger.info(
+                        "Attempting autonomous fallback via %d live origins discovered from Next.js web bundle: %s",
+                        len(discovered_candidates),
+                        discovered_candidates,
                     )
-                    for ua in candidate_user_agents:
-                        headers = {"user-agent": ua}
-                        reset_host_waf_block(discovered_config_url)
-                        try:
-                            resp = make_http_request_with_retry(
-                                "GET",
-                                discovered_config_url,
-                                headers,
-                                cached_session=None,
-                                retry_config=get_default_retry_config(),
-                                timeout_config=get_default_timeout_config(),
-                            )
-                            if resp.status_code == 200:
-                                import json as _json
+                    for cand_host in discovered_candidates:
+                        discovered_config_url = (
+                            f"{cand_host.rstrip('/')}/{ENDPOINT_CONFIGURATION}"
+                        )
+                        for ua in candidate_user_agents:
+                            headers = {"user-agent": ua}
+                            reset_host_waf_block(discovered_config_url)
+                            try:
+                                resp = make_http_request_with_retry(
+                                    "GET",
+                                    discovered_config_url,
+                                    headers,
+                                    cached_session=None,
+                                    retry_config=get_default_retry_config(),
+                                    timeout_config=get_default_timeout_config(),
+                                )
+                                if resp.status_code == 200:
+                                    import json as _json
 
-                                try:
-                                    import orjson as _oj
+                                    try:
+                                        import orjson as _oj
 
-                                    d = _oj.loads(resp.text.strip())
-                                except ImportError:
-                                    d = _json.loads(resp.text.strip())
-                                act_data = d.get("data") if isinstance(d, dict) else d
-                                if act_data:
-                                    TokenManager._discovered_healthy_origin = (
-                                        cand_host.rstrip("/") + "/"
+                                        d = _oj.loads(resp.text.strip())
+                                    except ImportError:
+                                        d = _json.loads(resp.text.strip())
+                                    act_data = (
+                                        d.get("data") if isinstance(d, dict) else d
                                     )
-                                    return GetConfigurationResponse.from_dict(act_data)
-                        except Exception as rec_exc:
-                            last_error = rec_exc
-                            continue
-        except Exception as probe_err:
-            logger.debug("Next.js web bundle fallback probe failed: %s", probe_err)
+                                    if act_data:
+                                        TokenManager._discovered_healthy_origin = (
+                                            cand_host.rstrip("/") + "/"
+                                        )
+                                        return GetConfigurationResponse.from_dict(
+                                            act_data
+                                        )
+                            except Exception as rec_exc:
+                                last_error = rec_exc
+                                continue
+            except Exception as probe_err:
+                logger.debug("Next.js web bundle fallback probe failed: %s", probe_err)
 
         if last_error:
             # Si tous les endpoints / User-Agents ont été bloqués par le WAF BunnyCDN

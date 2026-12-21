@@ -47,6 +47,7 @@ class DirectusRateLimiter:
         self._cooldown_until: float = 0.0
 
         self._thread_lock = threading.Lock()
+        self._async_loop_id: int | None = None
         self._async_lock: asyncio.Lock | None = None
         self._semaphore: asyncio.Semaphore | None = None
         self._sync_semaphore = threading.Semaphore(self.max_concurrency)
@@ -57,10 +58,15 @@ class DirectusRateLimiter:
         return 0.0
 
     def _get_async_primitives(self) -> tuple[asyncio.Lock, asyncio.Semaphore]:
-        """Lazy initialization of asyncio primitives inside the running event loop."""
-        if self._async_lock is None:
+        """Lazy initialization of asyncio primitives scoped to the running event loop."""
+        loop_id = id(asyncio.get_running_loop())
+        if (
+            self._async_lock is None
+            or self._semaphore is None
+            or self._async_loop_id != loop_id
+        ):
+            self._async_loop_id = loop_id
             self._async_lock = asyncio.Lock()
-        if self._semaphore is None:
             self._semaphore = asyncio.Semaphore(self.max_concurrency)
         return self._async_lock, self._semaphore
 
@@ -120,27 +126,31 @@ class DirectusRateLimiter:
         async_lock, sem = self._get_async_primitives()
         await sem.acquire()
 
-        while True:
-            now = time.monotonic()
+        try:
+            while True:
+                now = time.monotonic()
 
-            async with async_lock:
-                with self._thread_lock:
-                    if now < self._cooldown_until:
-                        wait_time = self._cooldown_until - now
-                    else:
-                        self._refill(now)
-                        if self._tokens >= 1.0:
-                            self._tokens -= 1.0
-                            jitter_delay = self._sample_jitter()
-                            if jitter_delay > 0:
-                                self._cooldown_until = max(
-                                    self._cooldown_until, now + jitter_delay
-                                )
-                            return
-                        wait_time = (1.0 - self._tokens) / self._effective_rate
+                async with async_lock:
+                    with self._thread_lock:
+                        if now < self._cooldown_until:
+                            wait_time = self._cooldown_until - now
+                        else:
+                            self._refill(now)
+                            if self._tokens >= 1.0:
+                                self._tokens -= 1.0
+                                jitter_delay = self._sample_jitter()
+                                if jitter_delay > 0:
+                                    self._cooldown_until = max(
+                                        self._cooldown_until, now + jitter_delay
+                                    )
+                                return
+                            wait_time = (1.0 - self._tokens) / self._effective_rate
 
-            if wait_time > 0:
-                await asyncio.sleep(wait_time)
+                if wait_time > 0:
+                    await asyncio.sleep(wait_time)
+        except BaseException:
+            sem.release()
+            raise
 
     def release(self) -> None:
         """Release the concurrency slot."""
@@ -157,24 +167,28 @@ class DirectusRateLimiter:
     def acquire_sync(self) -> None:
         """Acquire a slot synchronously for sync threads."""
         self._sync_semaphore.acquire()
-        while True:
-            now = time.monotonic()
-            with self._thread_lock:
-                if now < self._cooldown_until:
-                    wait_time = self._cooldown_until - now
-                else:
-                    self._refill(now)
-                    if self._tokens >= 1.0:
-                        self._tokens -= 1.0
-                        jitter_delay = self._sample_jitter()
-                        if jitter_delay > 0:
-                            self._cooldown_until = max(
-                                self._cooldown_until, now + jitter_delay
-                            )
-                        return
-                    wait_time = (1.0 - self._tokens) / self._effective_rate
-            if wait_time > 0:
-                time.sleep(wait_time)
+        try:
+            while True:
+                now = time.monotonic()
+                with self._thread_lock:
+                    if now < self._cooldown_until:
+                        wait_time = self._cooldown_until - now
+                    else:
+                        self._refill(now)
+                        if self._tokens >= 1.0:
+                            self._tokens -= 1.0
+                            jitter_delay = self._sample_jitter()
+                            if jitter_delay > 0:
+                                self._cooldown_until = max(
+                                    self._cooldown_until, now + jitter_delay
+                                )
+                            return
+                        wait_time = (1.0 - self._tokens) / self._effective_rate
+                if wait_time > 0:
+                    time.sleep(wait_time)
+        except BaseException:
+            self._sync_semaphore.release()
+            raise
 
     def release_sync(self) -> None:
         self._sync_semaphore.release()

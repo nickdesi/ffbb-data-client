@@ -310,6 +310,9 @@ def resolve_exact_salle_address(
     return default_name or "Lieu à confirmer"
 
 
+_salle_inflight: dict[tuple[int, int, str], asyncio.Task[str]] = {}
+
+
 async def resolve_exact_salle_address_async(
     client, salle_id: Any = None, org_id: Any = None, default_name: str = ""
 ) -> str:
@@ -328,135 +331,179 @@ async def resolve_exact_salle_address_async(
     if cache_key in _salle_cache:
         return str(_salle_cache[cache_key])
 
-    nom = ""
-    adresse = ""
-    cp = ""
-    ville = ""
+    inflight_key = (id(asyncio.get_running_loop()), id(client), cache_key)
+    existing = _salle_inflight.get(inflight_key)
+    if existing is not None and not existing.done():
+        return await asyncio.shield(existing)
 
-    if salle_id:
-        try:
-            s_id = getattr(salle_id, "id", None) or salle_id
-            if type(client).__name__ == "FFBBDataClient" and os.getenv(
-                "FFBB_ENABLE_DIRECTUS", "0"
-            ).lower() not in ("1", "true", "yes"):
-                from ...helpers.meilisearch_fallback import salle_from_meilisearch
+    async def _resolve() -> str:
+        from ...helpers.meilisearch_fallback import salle_from_meilisearch
+        from ...utils.rate_limiter import get_directus_rate_limiter
 
-                salle_hit = await salle_from_meilisearch(str(s_id))
-                if salle_hit:
-                    nom = str(
-                        salle_hit.get("libelle") or salle_hit.get("nom") or ""
-                    ).strip()
-                    adresse = str(salle_hit.get("adresse") or "").strip()
-                    commune = salle_hit.get("commune") or {}
-                    carto = salle_hit.get("cartographie") or {}
-                    if isinstance(commune, dict):
-                        cp = str(
-                            commune.get("codePostal")
-                            or commune.get("code_postal")
-                            or ""
-                        ).strip()
-                        ville = str(commune.get("libelle") or "").strip()
-                    if (not cp or not ville) and isinstance(carto, dict):
-                        cp = cp or str(carto.get("codePostal") or "").strip()
-                        ville = ville or str(carto.get("ville") or "").strip()
-            else:
-                salle = await client.get_salle_async(str(s_id))
-                if salle:
-                    nom = (
-                        getattr(salle, "libelle", "") or getattr(salle, "nom", "") or ""
-                    )
-                    adresse = getattr(salle, "adresse", "") or ""
-                    cp = (
-                        getattr(salle, "codePostal", "")
-                        or getattr(salle, "cp", "")
-                        or ""
-                    )
-                    ville = getattr(salle, "ville", "") or ""
-        except Exception:
-            logger.debug("Erreur lors de la récupération async des détails de la salle")
+        nom = ""
+        adresse = ""
+        cp = ""
+        ville = ""
 
-    if salle_id and (not cp or not ville):
-        try:
-            s_id_str = str(getattr(salle_id, "id", None) or salle_id)
-            queries = [adresse] if adresse else []
-            if nom:
-                queries.append(nom)
-            for q in queries:
-                res = await client.search_salles_async(q)
-                if res and getattr(res, "hits", None):
-                    for h in res.hits:
-                        carto_id = getattr(
-                            getattr(h, "cartographie", None), "cartographie_id", ""
+        if salle_id:
+            try:
+                s_id = getattr(salle_id, "id", None) or salle_id
+                is_real_client = type(client).__name__ == "FFBBDataClient"
+                directus_disabled = is_real_client and os.getenv(
+                    "FFBB_ENABLE_DIRECTUS", "0"
+                ).lower() not in ("1", "true", "yes")
+                in_cooldown = (
+                    is_real_client
+                    and not directus_disabled
+                    and get_directus_rate_limiter().cooldown_remaining() > 0
+                )
+
+                salle_loaded = False
+                if not directus_disabled and not in_cooldown:
+                    try:
+                        salle = await client.get_salle_async(str(s_id))
+                        if salle:
+                            nom = (
+                                getattr(salle, "libelle", "")
+                                or getattr(salle, "nom", "")
+                                or ""
+                            )
+                            adresse = getattr(salle, "adresse", "") or ""
+                            cp = (
+                                getattr(salle, "codePostal", "")
+                                or getattr(salle, "cp", "")
+                                or ""
+                            )
+                            ville = getattr(salle, "ville", "") or ""
+                            salle_loaded = bool(nom or adresse or cp or ville)
+                    except Exception:
+                        logger.debug(
+                            "Fallback Meilisearch salle %s après échec Directus",
+                            s_id,
                         )
-                        if (
-                            carto_id == f"S-{s_id_str}"
-                            or str(getattr(h, "id", "")) == s_id_str
-                        ):
-                            c = getattr(h, "commune", None)
-                            if c:
+
+                if not salle_loaded and (directus_disabled or is_real_client):
+                    salle_hit = await salle_from_meilisearch(str(s_id))
+                    if salle_hit:
+                        nom = str(
+                            salle_hit.get("libelle") or salle_hit.get("nom") or ""
+                        ).strip()
+                        adresse = str(salle_hit.get("adresse") or "").strip()
+                        commune = salle_hit.get("commune") or {}
+                        carto = salle_hit.get("cartographie") or {}
+                        if isinstance(commune, dict):
+                            cp = str(
+                                commune.get("codePostal")
+                                or commune.get("code_postal")
+                                or ""
+                            ).strip()
+                            ville = str(commune.get("libelle") or "").strip()
+                        if (not cp or not ville) and isinstance(carto, dict):
+                            cp = cp or str(carto.get("codePostal") or "").strip()
+                            ville = ville or str(carto.get("ville") or "").strip()
+            except Exception:
+                logger.debug(
+                    "Erreur lors de la récupération async des détails de la salle"
+                )
+
+        if salle_id and (not cp or not ville):
+            try:
+                s_id_str = str(getattr(salle_id, "id", None) or salle_id)
+                queries = [adresse] if adresse else []
+                if nom:
+                    queries.append(nom)
+                for q in queries:
+                    res = await client.search_salles_async(q)
+                    if res and getattr(res, "hits", None):
+                        for h in res.hits:
+                            carto_id = getattr(
+                                getattr(h, "cartographie", None), "cartographie_id", ""
+                            )
+                            if (
+                                carto_id == f"S-{s_id_str}"
+                                or str(getattr(h, "id", "")) == s_id_str
+                            ):
+                                c = getattr(h, "commune", None)
+                                if c:
+                                    cp = (
+                                        getattr(c, "code_postal", "")
+                                        or getattr(c, "codePostal", "")
+                                        or ""
+                                    )
+                                    ville = getattr(c, "libelle", "") or ""
+                                break
+                    if cp and ville:
+                        break
+            except Exception:
+                logger.debug(
+                    "Erreur lors de la recherche complémentaire async de la salle"
+                )
+
+        if org_id and (not cp or not ville or not nom or not adresse):
+            try:
+                org = await get_cached_organisme_async(client, org_id)
+                if org:
+                    o_salle = getattr(org, "salle", None)
+                    if o_salle:
+                        if not nom:
+                            nom = (
+                                getattr(o_salle, "libelle", "")
+                                or getattr(o_salle, "nom", "")
+                                or ""
+                            )
+                        if not adresse:
+                            adresse = getattr(o_salle, "adresse", "") or ""
+                        c = getattr(o_salle, "commune", None)
+                        if c:
+                            if not cp:
                                 cp = (
-                                    getattr(c, "code_postal", "")
-                                    or getattr(c, "codePostal", "")
+                                    getattr(c, "codePostal", "")
+                                    or getattr(c, "code_postal", "")
                                     or ""
                                 )
+                            if not ville:
                                 ville = getattr(c, "libelle", "") or ""
-                            break
-                if cp and ville:
-                    break
-        except Exception:
-            logger.debug("Erreur lors de la recherche complémentaire async de la salle")
 
-    if org_id and (not cp or not ville or not nom or not adresse):
-        try:
-            org = await get_cached_organisme_async(client, org_id)
-            if org:
-                o_salle = getattr(org, "salle", None)
-                if o_salle:
-                    if not nom:
-                        nom = (
-                            getattr(o_salle, "libelle", "")
-                            or getattr(o_salle, "nom", "")
-                            or ""
-                        )
-                    if not adresse:
-                        adresse = getattr(o_salle, "adresse", "") or ""
-                    c = getattr(o_salle, "commune", None)
-                    if c:
-                        if not cp:
-                            cp = (
-                                getattr(c, "codePostal", "")
-                                or getattr(c, "code_postal", "")
-                                or ""
-                            )
-                        if not ville:
-                            ville = getattr(c, "libelle", "") or ""
+                    if not cp or not ville:
+                        c = getattr(org, "commune", None)
+                        if c:
+                            if not cp:
+                                cp = (
+                                    getattr(c, "codePostal", "")
+                                    or getattr(c, "code_postal", "")
+                                    or ""
+                                )
+                            if not ville:
+                                ville = getattr(c, "libelle", "") or ""
+            except Exception:
+                logger.debug(
+                    "Erreur lors de la récupération async de la salle organisme"
+                )
 
-                if not cp or not ville:
-                    c = getattr(org, "commune", None)
-                    if c:
-                        if not cp:
-                            cp = (
-                                getattr(c, "codePostal", "")
-                                or getattr(c, "code_postal", "")
-                                or ""
-                            )
-                        if not ville:
-                            ville = getattr(c, "libelle", "") or ""
-        except Exception:
-            logger.debug("Erreur lors de la récupération async de la salle organisme")
+        cp_ville = f"{cp} {ville}".strip()
+        parts = [p for p in [nom, adresse, cp_ville] if p]
+        if parts:
+            res = ", ".join(parts)
+            _salle_cache[cache_key] = res
+            if s_id_clean:
+                _salle_cache[f"salle_{s_id_clean}"] = res
+            if org_id_clean and not s_id_clean:
+                _salle_cache[f"org_{org_id_clean}"] = res
+            return res
 
-    cp_ville = f"{cp} {ville}".strip()
-    parts = [p for p in [nom, adresse, cp_ville] if p]
-    if parts:
-        res = ", ".join(parts)
-        _salle_cache[cache_key] = res
-        if s_id_clean:
-            _salle_cache[f"salle_{s_id_clean}"] = res
-        if org_id_clean and not s_id_clean:
-            _salle_cache[f"org_{org_id_clean}"] = res
-        return res
+        return default_name or "Lieu à confirmer"
 
-    return default_name or "Lieu à confirmer"
+    task = asyncio.create_task(_resolve())
+    _salle_inflight[inflight_key] = task
+
+    def _cleanup(done_task: asyncio.Task[str]) -> None:
+        if _salle_inflight.get(inflight_key) is done_task:
+            _salle_inflight.pop(inflight_key, None)
+        if not done_task.cancelled():
+            done_task.exception()
+
+    task.add_done_callback(_cleanup)
+    return await asyncio.shield(task)
 
 
 def _meili_salle_location(salle: Any) -> str:
@@ -1738,47 +1785,49 @@ async def get_club_matches(
             if ":" in time_part and time_part not in ("00:00", "00:00:00"):
                 time_str = time_part
 
-        # Résolution de la salle exacte de façon asynchrone
+        # Résolution concurrente de la salle exacte et du logo adversaire
         salle_id = getattr(m, "salle", None)
+        resolve_salle_fn = api_attr(
+            "resolve_exact_salle_address_async", resolve_exact_salle_address_async
+        )
         if is_home:
             fallback_name = (
                 "Maison des Sports, Place des Bughes, 63000 Clermont-Ferrand"
                 if organisme_id == 9326
                 else "Domicile"
             )
-            location = await api_attr(
-                "resolve_exact_salle_address_async", resolve_exact_salle_address_async
-            )(
+            salle_coro = resolve_salle_fn(
                 client,
                 salle_id=salle_id,
                 org_id=organisme_id,
                 default_name=fallback_name,
             )
         else:
-            location = await api_attr(
-                "resolve_exact_salle_address_async", resolve_exact_salle_address_async
-            )(
+            salle_coro = resolve_salle_fn(
                 client,
                 salle_id=salle_id,
                 org_id=opp_org_id,
                 default_name=f"Extérieur ({opponent})",
             )
 
-        # Opponent Logo
-        opponent_logo: str | None = None
-        if opp_org_id:
+        async def _resolve_opp_logo() -> str | None:
+            if not opp_org_id:
+                return None
             s_opp_org = str(opp_org_id)
             if s_opp_org in _logo_cache:
-                opponent_logo = _logo_cache[s_opp_org]
-            else:
-                try:
-                    opp_org = await get_cached_organisme_async(client, opp_org_id)
-                    opp_logo_id = resolve_organisme_logo_id(opp_org)
-                    if opp_logo_id:
-                        opponent_logo = f"/api/v1/assets/{opp_logo_id}"
-                    _logo_cache[s_opp_org] = opponent_logo
-                except Exception:
-                    _logo_cache[s_opp_org] = None
+                cached_logo = _logo_cache[s_opp_org]
+                return str(cached_logo) if cached_logo is not None else None
+            try:
+                opp_org = await get_cached_organisme_async(client, opp_org_id)
+                opp_logo_id = resolve_organisme_logo_id(opp_org)
+                logo_url = f"/api/v1/assets/{opp_logo_id}" if opp_logo_id else None
+                _logo_cache[s_opp_org] = logo_url
+                return logo_url
+            except Exception:
+                _logo_cache[s_opp_org] = None
+                return None
+
+        location, opponent_logo = await asyncio.gather(salle_coro, _resolve_opp_logo())
 
         parsed_cat = parse_categorie(f"{local_team_raw} {comp_nom}".strip())
         team_category = parsed_cat.categorie or "SENIOR"

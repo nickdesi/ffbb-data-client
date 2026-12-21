@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from datetime import datetime, timezone
@@ -85,26 +86,36 @@ async def health_ready(response: Response):
     directus_disabled = type(client).__name__ == "FFBBDataClient" and os.getenv(
         "FFBB_ENABLE_DIRECTUS", "0"
     ).lower() in ("0", "false", "no")
-    if directus_disabled:
-        checks["directus"] = "disabled"
-    else:
+
+    async def _check_directus() -> tuple[str, bool]:
+        if directus_disabled:
+            return "disabled", True
         try:
             saisons = await client.get_saisons_async()
-            checks["directus"] = "ok" if saisons else "empty"
+            status = "ok" if saisons else "empty"
+            ok = True
         except Exception as e:
             logger.warning("Erreur check readiness directus: %s", e)
-            checks["directus"] = "error"
-            is_ready = False
+            status = "error"
+            ok = False
         if waf_blocked_hosts():
-            checks["directus"] = "waf_blocked"
+            status = "waf_blocked"
+        return status, ok
 
-    try:
-        res = await client.multi_search_async(name="Clermont", limit=1)
-        checks["meilisearch"] = "ok" if res else "empty"
-    except Exception as e:
-        logger.warning("Erreur check readiness meilisearch: %s", e)
-        checks["meilisearch"] = "error"
-        is_ready = False
+    async def _check_meilisearch() -> tuple[str, bool]:
+        try:
+            res = await client.multi_search_async(name="Clermont", limit=1)
+            return ("ok" if res else "empty"), True
+        except Exception as e:
+            logger.warning("Erreur check readiness meilisearch: %s", e)
+            return "error", False
+
+    (directus_status, directus_ok), (meili_status, meili_ok) = await asyncio.gather(
+        _check_directus(), _check_meilisearch()
+    )
+    checks["directus"] = directus_status
+    checks["meilisearch"] = meili_status
+    is_ready = directus_ok and meili_ok
 
     if not is_ready:
         response.status_code = 503
@@ -181,9 +192,9 @@ async def metrics():
         "",
         "# HELP ffbb_api_cache_entries Nombre d'elements dans les caches LRU en memoire",
         "# TYPE ffbb_api_cache_entries gauge",
-        f'ffbb_api_cache_entries{{cache="organisme"}} {len(_org_cache._cache)}',
-        f'ffbb_api_cache_entries{{cache="logo"}} {len(_logo_cache._cache)}',
-        f'ffbb_api_cache_entries{{cache="salle"}} {len(_salle_cache._cache)}',
+        f'ffbb_api_cache_entries{{cache="organisme"}} {len(_org_cache)}',
+        f'ffbb_api_cache_entries{{cache="logo"}} {len(_logo_cache)}',
+        f'ffbb_api_cache_entries{{cache="salle"}} {len(_salle_cache)}',
         f'ffbb_api_cache_entries{{cache="sportsregions"}} {len(_SPORTSREGIONS_CACHE)}',
         f'ffbb_api_cache_entries{{cache="poule_comp"}} {len(_POULE_TO_COMP_CACHE)}',
         "",

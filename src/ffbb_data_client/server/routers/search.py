@@ -128,7 +128,7 @@ async def search_ffbb(
     existing = _search_inflight.get(inflight_key)
     if existing is not None and not existing.done():
         try:
-            merged = await existing
+            merged = await asyncio.shield(existing)
         except Exception as e:
             raise _internal_error("Erreur de recherche", e) from e
         response.headers["Cache-Control"] = _SEARCH_CACHE_CONTROL
@@ -149,13 +149,18 @@ async def search_ffbb(
 
     task = asyncio.create_task(_run_search())
     _search_inflight[inflight_key] = task
+
+    def _cleanup(done_task: asyncio.Task[Any]) -> None:
+        if _search_inflight.get(inflight_key) is done_task:
+            _search_inflight.pop(inflight_key, None)
+        if not done_task.cancelled():
+            done_task.exception()
+
+    task.add_done_callback(_cleanup)
     try:
-        merged = await task
+        merged = await asyncio.shield(task)
     except Exception as e:
         raise _internal_error("Erreur de recherche", e) from e
-    finally:
-        if _search_inflight.get(inflight_key) is task:
-            _search_inflight.pop(inflight_key, None)
 
     response.headers["Cache-Control"] = _SEARCH_CACHE_CONTROL
     return merged
