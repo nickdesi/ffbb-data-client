@@ -1,6 +1,17 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.0 (Latest Release)
+## Version 2.5.1 (Latest Release)
+
+### 🛡️ Résilience HTTP 429 adaptative (AIMD & Fast-Fail) et correctifs logos locaux
+- **Régulation adaptative HTTP `429`** : `DirectusRateLimiter` applique désormais un cooldown exponentiel avec jitter (`3,5 s → 60 s`) et une réduction/remontée progressive du débit effectif (AIMD), en respectant l'en-tête `Retry-After` (numérique ou HTTP-date RFC 9110, plafonné à `120 s`).
+- **Fin des faux HTTP `500` en cas de rate-limit amont** : pendant un cooldown actif, `DataSourcePipeline.resolve()` (et les appels Directus directs dans `clubs.py`) basculent immédiatement sur Meilisearch (`DEGRADED_CACHE_CONTROL`, `s-maxage=300`) ou renvoient un **HTTP `429`** propre avec `Retry-After` et `Cache-Control: no-store`.
+- **Propagation SDK** : `FFBBRateLimitError` expose désormais l'attribut optionnel `retry_after: float | None`.
+- **Logos locaux** : application du fallback local sur les dataclasses `organisme` Directus, ajout des badges ORB / Villemontais 1969 et SJBAGB.
+- **Maintenance CI** : retrait des workflows de discovery obsolètes (`#78`) et formatage de `test_319_local_logo_fallback.py`.
+
+---
+
+## Version 2.5.0
 
 ### 🚀 Relais Directus via Cloudflare Worker (Fin du blocage BunnyCDN 403) & Pack Logos National
 - **Cloudflare Worker Directus Proxy (`workers/ffbb-directus-proxy/`)** : déploiement d'un relais HTTP lecture seule (`GET`/`HEAD`) protégé par secret partagé (`X-FFBB-Proxy-Secret` vérifié en temps constant) et liste blanche stricte (`/items/`, `/assets/`, `/json/`, `/server/`, `/health`), permettant à `ffbb-api` et au SDK Python d'interroger `api.ffbb.com` sans blocage BunnyCDN 403.

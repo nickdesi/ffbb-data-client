@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-21
+
+### Fixed
+- **Gestion adaptative HTTP `429` & fast-fail (`rate_limiter.py`, `retry_utils.py`, `pipeline.py`, `clubs.py`)** :
+  - Backoff exponentiel adaptatif avec jitter (`3,5 s → 7 s → 14 s → 28 s → 60 s`) et régulation AIMD du débit effectif (`× 0,5` à chaque `429`, plancher `0,5 req/s`, remontée progressive `+0,5 req/s` via `report_success()` sur réponses `< 500` hors `403`/`429`).
+  - Helper unifié `parse_retry_after()` (secondes numériques et HTTP-date RFC 9110, plafonné à `120 s`), propagé sur `FFBBRateLimitError.retry_after`.
+  - Fast-fail immédiat pendant un cooldown actif : repli Meilisearch immédiat avec `DEGRADED_CACHE_CONTROL` (`s-maxage=300`) si disponible, sinon retour **HTTP `429`** propre (`Retry-After`, `Cache-Control: no-store`) au lieu d'un faux `HTTP 500` (y compris sur les appels Directus directs dans `clubs.py`).
+- **Logos locaux sur objets Directus** : application du repli local sur les dataclasses `organisme` Directus (`e574712`).
+
+### Added
+- **Badges locaux de repli** : ajout des logos ORB / Villemontais 1969 et SJBAGB (`e56d3f0`, `7bded2a`, `20532a1`).
+
+### Chore
+- **CI** : suppression des workflows de discovery obsolètes (`#78`) et formatage de `tests/unit/test_319_local_logo_fallback.py`.
+
 ## [2.5.0] - 2026-12-20
 
 ### Added
