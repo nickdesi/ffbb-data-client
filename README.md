@@ -307,12 +307,12 @@ Le SDK fonctionne sans fichier de configuration. Les variables suivantes permett
 
 | Variable | Valeur par défaut | Usage |
 | --- | --- | --- |
-| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus avec `1` |
+| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus avec `1` (à utiliser avec le relais Cloudflare Worker ; `1` en production) |
 | `MEILISEARCH_BEARER_TOKEN` | résolution automatique | Jeton Meilisearch explicite |
 | `API_FFBB_APP_BEARER_TOKEN` | résolution automatique | Jeton Directus explicite |
 | `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL Directus ou relais Cloudflare Worker (`workers/ffbb-directus-proxy/`) |
 | `FFBB_DIRECTUS_PROXY_SECRET` | — | Secret partagé envoyé dans `X-FFBB-Proxy-Secret` vers `API_FFBB_BASE_URL` |
-| `FFBB_USER_AGENT` | `FFBB/2.4.1 (...)` | User-Agent HTTP |
+| `FFBB_USER_AGENT` | `FFBB/2.4.1 (...)` | User-Agent HTTP (par défaut celui de l’application Android FFBB) |
 | `HTTP_PROXY` | aucun | Proxy HTTP sortant |
 | `HTTPS_PROXY` | aucun | Proxy HTTPS sortant |
 
@@ -372,7 +372,8 @@ src/ffbb_data_client/
 ├── helpers/       requêtes, filtres, fallback Meilisearch
 ├── utils/         cache, jetons, concurrence et validation
 ├── data/          découvertes OpenAPI, index et dictionnaires
-└── api.py         application FastAPI
+├── server/        application FastAPI (routers, cache, middleware)
+└── api.py         point d’entrée compatible `uvicorn ffbb_data_client.api:app`
 ```
 
 Principes actuels :
