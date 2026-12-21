@@ -19,7 +19,12 @@ from ...helpers.meilisearch_fallback import _POULE_TO_COMP_CACHE, _SPORTSREGIONS
 from ...utils.retry_utils import waf_blocked_hosts
 from ...utils.secure_logging import get_secure_logger
 from .. import middleware
-from ..cache import _logo_cache, _org_cache, _salle_cache
+from ..cache import (
+    _logo_cache,
+    _org_cache,
+    _salle_cache,
+    get_singleflight_cache_sizes,
+)
 from ..compat import api_attr
 from ..middleware import _get_process_rss_mb
 
@@ -197,6 +202,10 @@ async def metrics():
         f'ffbb_api_cache_entries{{cache="salle"}} {len(_salle_cache)}',
         f'ffbb_api_cache_entries{{cache="sportsregions"}} {len(_SPORTSREGIONS_CACHE)}',
         f'ffbb_api_cache_entries{{cache="poule_comp"}} {len(_POULE_TO_COMP_CACHE)}',
+        *(
+            f'ffbb_api_cache_entries{{cache="{name}"}} {size}'
+            for name, size in get_singleflight_cache_sizes().items()
+        ),
         "",
         "# HELP ffbb_upstream_waf_blocked_seconds Secondes restantes du disjoncteur WAF par hote amont",
         "# TYPE ffbb_upstream_waf_blocked_seconds gauge",

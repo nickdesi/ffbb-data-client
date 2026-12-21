@@ -244,6 +244,20 @@ _saisons_cache = AsyncSingleflightCache(maxsize=8, default_ttl=3600.0)
 _lives_cache = AsyncSingleflightCache(maxsize=4, default_ttl=15.0)
 
 
+def get_singleflight_cache_sizes() -> dict[str, int]:
+    """Retourne le nombre d'entrées de chaque cache singleflight pour /metrics."""
+    return {
+        "salle_detail": len(_salle_detail_cache),
+        "rencontre_detail": len(_rencontre_detail_cache),
+        "poule_detail": len(_poule_detail_cache),
+        "poule_classement": len(_poule_classement_cache),
+        "competition_detail": len(_competition_detail_cache),
+        "club_teams": len(_club_teams_cache),
+        "saisons": len(_saisons_cache),
+        "lives": len(_lives_cache),
+    }
+
+
 def get_cached_organisme(client: Any, org_id: Any) -> Any:
     if not org_id:
         return None
