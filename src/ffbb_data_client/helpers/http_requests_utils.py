@@ -35,6 +35,7 @@ from ..utils.retry_utils import (
     _is_bunnycdn_block,
     make_http_request_with_retry,
     make_http_request_with_retry_async,
+    parse_retry_after,
 )
 from ..utils.retry_utils import _get_default_async_client as _shared_async_client
 from ..utils.retry_utils import _get_default_client as _shared_sync_client
@@ -71,8 +72,12 @@ def _raise_for_status(response: Response) -> None:
                     "Use filter listing or a current-season id."
                 )
         elif status_code == 429:
-            exception_type = FFBBRateLimitError
-            message = f"FFBB service returned HTTP {status_code}"
+            retry_after = parse_retry_after(getattr(response, "headers", None))
+            raise FFBBRateLimitError(
+                f"FFBB service returned HTTP {status_code}",
+                status_code,
+                retry_after=retry_after,
+            ) from exc
         elif status_code >= 500:
             exception_type = FFBBServerError
             message = f"FFBB service returned HTTP {status_code}"

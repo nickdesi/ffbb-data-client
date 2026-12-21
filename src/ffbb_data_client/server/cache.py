@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 import time
 from collections import OrderedDict
@@ -75,6 +76,41 @@ def _internal_error(context: str, exc: Exception) -> HTTPException:
     logger.error("%s: %s", context, exc, exc_info=True)
     suffix = f" (ref: {req_id})" if req_id else ""
     return HTTPException(status_code=500, detail=f"{context}{suffix}")
+
+
+def _rate_limit_error(
+    context: str,
+    exc: Exception | None = None,
+    retry_after: float | None = None,
+) -> HTTPException:
+    """Log concise warning and return HTTP 429 with Retry-After and no-store."""
+    req_id = get_request_id()
+    wait_seconds = max(1, math.ceil(retry_after or 4.0))
+    suffix = f" (ref: {req_id})" if req_id else ""
+    if exc is not None:
+        logger.warning(
+            "%s: rate limit amont HTTP 429 (%s), Retry-After=%ss",
+            context,
+            exc,
+            wait_seconds,
+        )
+    else:
+        logger.warning(
+            "%s: cooldown Directus actif, fast-fail HTTP 429 Retry-After=%ss",
+            context,
+            wait_seconds,
+        )
+    return HTTPException(
+        status_code=429,
+        detail=(
+            f"{context} (limite temporaire FFBB atteinte, "
+            f"réessayer dans {wait_seconds}s){suffix}"
+        ),
+        headers={
+            "Retry-After": str(wait_seconds),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 class LRUCache:

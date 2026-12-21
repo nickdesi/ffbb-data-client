@@ -1110,3 +1110,104 @@ async def test_get_club_teams_directus_disabled_returns_404_and_empty_200(
                 "teams": [],
                 "count": 0,
             }
+
+
+@pytest.mark.asyncio
+async def test_rencontre_429_and_cooldown_fast_fail(monkeypatch: pytest.MonkeyPatch):
+    """Un 429 amont ou un cooldown actif ne doit jamais être masqué en HTTP 500."""
+    from ffbb_data_client.exceptions import FFBBRateLimitError
+    from ffbb_data_client.server.cache import DEGRADED_CACHE_CONTROL
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    transport = ASGITransport(app=app)
+
+    class FFBBDataClient:
+        get_rencontre_async = AsyncMock(
+            side_effect=FFBBRateLimitError("HTTP 429", 429, retry_after=7.2)
+        )
+        get_organisme_async = AsyncMock(
+            side_effect=FFBBRateLimitError("HTTP 429", 429, retry_after=6.0)
+        )
+
+    fake_limiter = MagicMock()
+    fake_limiter.cooldown_remaining.return_value = 0.0
+    client = FFBBDataClient()
+
+    # 1. Upstream 429 sans fallback Meilisearch -> HTTP 429 + Retry-After + no-store
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=client),
+        patch(
+            "ffbb_data_client.server.pipeline.get_directus_rate_limiter",
+            return_value=fake_limiter,
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.rencontre_from_meilisearch",
+            AsyncMock(return_value=None),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/rencontre/200000015029559")
+            assert r.status_code == 429
+            assert r.headers["retry-after"] == "8"
+            assert r.headers["cache-control"] == "no-store"
+            assert r.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+
+    # 2. Cooldown actif + fallback Meilisearch dispo -> 200 DEGRADED sans appel Directus
+    fake_limiter.cooldown_remaining.return_value = 5.3
+    client.get_rencontre_async.reset_mock()
+    fallback_doc = {"id": "200000015029559", "nomEquipe1": "SCBA"}
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=client),
+        patch(
+            "ffbb_data_client.server.pipeline.get_directus_rate_limiter",
+            return_value=fake_limiter,
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.rencontre_from_meilisearch",
+            AsyncMock(return_value=fallback_doc),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/rencontre/200000015029559")
+            assert r.status_code == 200
+            assert r.json() == fallback_doc
+            assert r.headers["x-ffbb-data-source"] == "meilisearch-rencontre"
+            assert r.headers["cache-control"] == DEGRADED_CACHE_CONTROL
+    client.get_rencontre_async.assert_not_awaited()
+
+    # 3. Cooldown actif sans fallback Meilisearch -> fast-fail 429 sans appel Directus
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=client),
+        patch(
+            "ffbb_data_client.server.pipeline.get_directus_rate_limiter",
+            return_value=fake_limiter,
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.rencontre_from_meilisearch",
+            AsyncMock(return_value=None),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/rencontre/200000015029559")
+            assert r.status_code == 429
+            assert r.headers["retry-after"] == "6"
+            assert r.headers["cache-control"] == "no-store"
+    client.get_rencontre_async.assert_not_awaited()
+
+    # 4. /club/{id}/teams en cooldown sans Meilisearch -> fast-fail 429 (pas 500)
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=client),
+        patch(
+            "ffbb_data_client.server.routers.clubs.get_directus_rate_limiter",
+            return_value=fake_limiter,
+        ),
+        patch(
+            "ffbb_data_client.helpers.meilisearch_fallback.organisme_from_meilisearch",
+            AsyncMock(return_value=None),
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/club/6008/teams")
+            assert r.status_code == 429
+            assert r.headers["retry-after"] == "6"
+    client.get_organisme_async.assert_not_awaited()

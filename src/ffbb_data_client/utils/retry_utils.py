@@ -11,6 +11,8 @@ import os
 import secrets
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, cast
 from urllib.parse import urlparse
 
@@ -204,6 +206,31 @@ DEFAULT_RETRY_CONFIG = RetryConfig()
 DEFAULT_TIMEOUT_CONFIG = TimeoutConfig()
 
 
+def parse_retry_after(headers: Any, max_seconds: float = 120.0) -> float | None:
+    """Parse numeric or HTTP-date Retry-After header into seconds."""
+    if not headers or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("Retry-After") or headers.get("retry-after")
+    if not raw:
+        return None
+    raw_str = str(raw).strip()
+    if not raw_str:
+        return None
+    try:
+        seconds = float(raw_str)
+    except (ValueError, TypeError):
+        try:
+            dt = parsedate_to_datetime(raw_str)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            seconds = (dt - datetime.now(timezone.utc)).total_seconds()
+        except (ValueError, TypeError, OverflowError):
+            return None
+    if seconds <= 0:
+        return None
+    return min(seconds, max_seconds)
+
+
 def calculate_delay(
     attempt: int,
     config: RetryConfig,
@@ -222,17 +249,7 @@ def calculate_delay(
     """
     # ⚡ Gestion intelligente HTTP 429 (Too Many Requests)
     if response is not None and getattr(response, "status_code", None) == 429:
-        retry_after: float | None = None
-        headers = getattr(response, "headers", None)
-        if headers and hasattr(headers, "get"):
-            retry_hdr = headers.get("Retry-After") or headers.get("retry-after")
-            if retry_hdr:
-                try:
-                    retry_after = float(retry_hdr)
-                except (ValueError, TypeError):
-                    # En-tête non numérique (date HTTP ou valeur libre) : ignoré,
-                    # le délai plancher HTTP 429 ci-dessous s'applique.
-                    pass
+        retry_after = parse_retry_after(getattr(response, "headers", None))
         if retry_after is not None and retry_after > 0:
             return retry_after + secrets.SystemRandom().uniform(0.1, 0.5)
 
@@ -520,16 +537,12 @@ def make_http_request_with_retry(
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
 
-            if getattr(resp, "status_code", None) == 429 and limiter:
-                retry_after = None
-                if "Retry-After" in resp.headers:
-                    try:
-                        retry_after = float(resp.headers["Retry-After"])
-                    except (ValueError, TypeError):
-                        # En-tête non numérique : ignoré, le limiteur applique
-                        # son cooldown par défaut.
-                        pass
-                limiter.report_rate_limit(retry_after)
+            status = getattr(resp, "status_code", None)
+            if limiter:
+                if status == 429:
+                    limiter.report_rate_limit(parse_retry_after(resp.headers))
+                elif isinstance(status, int) and status < 500 and status != 403:
+                    limiter.report_success()
 
             return resp
         finally:
@@ -698,16 +711,12 @@ async def make_http_request_with_retry_async(
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
 
-            if getattr(resp, "status_code", None) == 429 and limiter:
-                retry_after = None
-                if "Retry-After" in resp.headers:
-                    try:
-                        retry_after = float(resp.headers["Retry-After"])
-                    except (ValueError, TypeError):
-                        # En-tête non numérique : ignoré, le limiteur applique
-                        # son cooldown par défaut.
-                        pass
-                limiter.report_rate_limit(retry_after)
+            status = getattr(resp, "status_code", None)
+            if limiter:
+                if status == 429:
+                    limiter.report_rate_limit(parse_retry_after(resp.headers))
+                elif isinstance(status, int) and status < 500 and status != 403:
+                    limiter.report_success()
 
             return resp
         finally:

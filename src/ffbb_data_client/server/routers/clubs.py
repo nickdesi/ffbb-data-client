@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi import Path as PathParam
 
+from ...exceptions import FFBBRateLimitError
 from ...helpers.meilisearch_fallback import (
     club_rencontres_from_meilisearch as _club_rencontres_from_meilisearch,
 )
@@ -44,12 +45,14 @@ from ...helpers.scorenco_fallback import (
 from ...helpers.scorenco_fallback import (
     fetch_scorenco_club_events as _fetch_scorenco_club_events,
 )
+from ...utils.rate_limiter import get_directus_rate_limiter
 from ...utils.secure_logging import get_secure_logger
 from ..cache import (
     NOT_FOUND_CACHE_CONTROL,
     TEAMS_CACHE_CONTROL,
     _internal_error,
     _logo_cache,
+    _rate_limit_error,
     _salle_cache,
     get_cached_organisme,
     get_cached_organisme_async,
@@ -1300,6 +1303,8 @@ async def get_club_matches(
             )
     except HTTPException:
         raise
+    except FFBBRateLimitError as e:
+        raise _rate_limit_error("Erreur FFBB", exc=e, retry_after=e.retry_after) from e
     except Exception as e:
         raise _internal_error("Erreur FFBB", e) from e
 
@@ -1956,6 +1961,14 @@ async def get_club_teams(
             "Fast-path Meilisearch get_club_teams %d: %s", int(organisme_id), e
         )
 
+    if type(client).__name__ == "FFBBDataClient":
+        cooldown = get_directus_rate_limiter().cooldown_remaining()
+        if cooldown > 0:
+            raise _rate_limit_error(
+                "Erreur interne lors de la récupération des équipes",
+                retry_after=cooldown,
+            )
+
     try:
         org = await asyncio.wait_for(
             client.get_organisme_async(organisme_id), timeout=5.0
@@ -1968,6 +1981,12 @@ async def get_club_teams(
             )
     except HTTPException:
         raise
+    except FFBBRateLimitError as e:
+        raise _rate_limit_error(
+            "Erreur interne lors de la récupération des équipes",
+            exc=e,
+            retry_after=e.retry_after,
+        ) from e
     except Exception as e:
         raise _internal_error(
             "Erreur interne lors de la récupération des équipes", e

@@ -8,7 +8,14 @@ from typing import Any, TypeVar
 
 from fastapi import HTTPException, Response
 
-from .cache import NOT_FOUND_CACHE_CONTROL, _internal_error
+from ..exceptions import FFBBRateLimitError
+from ..utils.rate_limiter import get_directus_rate_limiter
+from .cache import (
+    DEGRADED_CACHE_CONTROL,
+    NOT_FOUND_CACHE_CONTROL,
+    _internal_error,
+    _rate_limit_error,
+)
 
 T = TypeVar("T")
 
@@ -35,10 +42,13 @@ class DataSourcePipeline:
         response: Response | None = None,
         raise_on_empty_meilisearch: bool = True,
     ) -> T | None:
-        def _apply_headers() -> None:
+        is_real_client = type(client).__name__ == "FFBBDataClient"
+
+        def _apply_headers(cache_override: str | None = None) -> None:
             if response is not None:
-                if cache_control:
-                    response.headers["Cache-Control"] = cache_control
+                effective_cache = cache_override or cache_control
+                if effective_cache:
+                    response.headers["Cache-Control"] = effective_cache
                 if data_source_header:
                     response.headers["X-FFBB-Data-Source"] = data_source_header
 
@@ -53,6 +63,21 @@ class DataSourcePipeline:
             _apply_headers()
             return result
 
+        # Fast-fail intelligent : si Directus est déjà en cooldown 429, servir
+        # immédiatement Meilisearch ou renvoyer HTTP 429 Retry-After sans marteler
+        # l'origine ni bloquer un slot de concurrence.
+        if is_real_client:
+            cooldown = get_directus_rate_limiter().cooldown_remaining()
+            if cooldown > 0:
+                try:
+                    fallback = await meilisearch_fn()
+                except Exception:
+                    fallback = None
+                if fallback is not None:
+                    _apply_headers(cache_override=DEGRADED_CACHE_CONTROL)
+                    return fallback
+                raise _rate_limit_error(error_context, retry_after=cooldown)
+
         try:
             result = await directus_fn()
             if result is None and not_found_detail:
@@ -66,10 +91,28 @@ class DataSourcePipeline:
             return result
         except HTTPException:
             raise
+        except FFBBRateLimitError as exc:
+            if is_real_client:
+                try:
+                    fallback = await meilisearch_fn()
+                except Exception:
+                    fallback = None
+                if fallback is not None:
+                    _apply_headers(cache_override=DEGRADED_CACHE_CONTROL)
+                    return fallback
+            remaining = (
+                get_directus_rate_limiter().cooldown_remaining()
+                if is_real_client
+                else 0.0
+            )
+            retry_after = max(exc.retry_after or 0.0, remaining, 4.0)
+            raise _rate_limit_error(
+                error_context, exc=exc, retry_after=retry_after
+            ) from exc
         except Exception as exc:
-            if type(client).__name__ == "FFBBDataClient":
+            if is_real_client:
                 fallback = await meilisearch_fn()
                 if fallback is not None:
-                    _apply_headers()
+                    _apply_headers(cache_override=DEGRADED_CACHE_CONTROL)
                     return fallback
             raise _internal_error(error_context, exc) from exc

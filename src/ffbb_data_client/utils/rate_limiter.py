@@ -39,6 +39,9 @@ class DirectusRateLimiter:
         self.min_jitter = float(os.getenv("FFBB_MIN_JITTER", str(min_jitter)))
         self.max_jitter = float(os.getenv("FFBB_MAX_JITTER", str(max_jitter)))
 
+        self._min_rate = min(0.5, self.rate)
+        self._effective_rate = self.rate
+        self._consecutive_429 = 0
         self._tokens = float(self.burst)
         self._last_refill = time.monotonic()
         self._cooldown_until: float = 0.0
@@ -66,21 +69,51 @@ class DirectusRateLimiter:
             self._tokens = float(self.burst)
             self._last_refill = now
             self._cooldown_until = 0.0
+            self._effective_rate = self.rate
+            self._consecutive_429 = 0
             return
         elapsed = now - self._last_refill
-        self._tokens = min(float(self.burst), self._tokens + elapsed * self.rate)
+        self._tokens = min(
+            float(self.burst), self._tokens + elapsed * self._effective_rate
+        )
         self._last_refill = now
 
-    def report_rate_limit(self, retry_after: float | None = None) -> None:
-        """Triggered upon encountering HTTP 429: enforce immediate cooldown."""
-        cooldown = max(3.5, retry_after or 3.5)
+    def cooldown_remaining(self) -> float:
+        """Return remaining rate-limit cooldown in seconds (0.0 if inactive)."""
         with self._thread_lock:
-            self._cooldown_until = time.monotonic() + cooldown
+            return max(0.0, self._cooldown_until - time.monotonic())
+
+    def report_success(self) -> None:
+        """Reset 429 streak and gradually restore effective rate (AIMD)."""
+        if self._consecutive_429 == 0 and self._effective_rate >= self.rate:
+            return
+        with self._thread_lock:
+            self._consecutive_429 = 0
+            self._effective_rate = min(self.rate, self._effective_rate + 0.5)
+
+    def report_rate_limit(self, retry_after: float | None = None) -> float:
+        """Triggered upon encountering HTTP 429: adaptive backoff + rate cut."""
+        now = time.monotonic()
+        with self._thread_lock:
+            self._consecutive_429 += 1
+            exp_cooldown = min(60.0, 3.5 * (2 ** min(self._consecutive_429 - 1, 4)))
+            if retry_after is not None and retry_after > 0:
+                base_cooldown = max(exp_cooldown, min(retry_after, 120.0))
+            else:
+                base_cooldown = exp_cooldown
+            jitter = secrets.SystemRandom().uniform(0.1, 0.7)
+            cooldown = base_cooldown + jitter
+            self._cooldown_until = max(self._cooldown_until, now + cooldown)
+            self._effective_rate = max(self._min_rate, self._effective_rate * 0.5)
             self._tokens = 0.0
+            effective_cooldown = max(0.0, self._cooldown_until - now)
             logger.warning(
-                "DirectusRateLimiter: Cooldown actif de %.1fs suite à HTTP 429.",
-                cooldown,
+                "DirectusRateLimiter: Cooldown actif de %.1fs suite à HTTP 429 (série=%d, débit=%.2f req/s).",
+                effective_cooldown,
+                self._consecutive_429,
+                self._effective_rate,
             )
+            return effective_cooldown
 
     async def acquire(self) -> None:
         """Acquire a slot to dispatch an async request to Directus."""
@@ -104,7 +137,7 @@ class DirectusRateLimiter:
                                     self._cooldown_until, now + jitter_delay
                                 )
                             return
-                        wait_time = (1.0 - self._tokens) / self.rate
+                        wait_time = (1.0 - self._tokens) / self._effective_rate
 
             if wait_time > 0:
                 await asyncio.sleep(wait_time)
@@ -139,7 +172,7 @@ class DirectusRateLimiter:
                                 self._cooldown_until, now + jitter_delay
                             )
                         return
-                    wait_time = (1.0 - self._tokens) / self.rate
+                    wait_time = (1.0 - self._tokens) / self._effective_rate
             if wait_time > 0:
                 time.sleep(wait_time)
 
