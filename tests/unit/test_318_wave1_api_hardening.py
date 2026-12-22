@@ -272,3 +272,50 @@ def test_directus_enabled_by_default_and_opt_out(monkeypatch):
     monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "0")
     assert is_directus_enabled() is False
     assert is_directus_explicitly_disabled() is True
+
+
+@pytest.mark.asyncio
+async def test_optional_api_key_middleware(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("FFBB_API_KEY", "secret-key-1,secret-key-2")
+    monkeypatch.setenv("FFBB_API_KEY_TRUSTED_ORIGINS", "https://allowed.example.com")
+    transport = ASGITransport(app=api.app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        # /health reste accessible sans clé
+        r_health = await ac.get("/health")
+        assert r_health.status_code == 200
+
+        # /api/v1/* bloqué sans clé ni origine autorisée
+        r_no_key = await ac.get("/api/v1/saisons")
+        assert r_no_key.status_code == 401
+        assert r_no_key.headers.get("cache-control") == "no-store"
+
+        # Clé invalide -> 401
+        r_bad_key = await ac.get("/api/v1/saisons", headers={"X-API-Key": "wrong-key"})
+        assert r_bad_key.status_code == 401
+
+        # Clé valide via X-API-Key ou Bearer -> passe le middleware
+        with patch.object(
+            api,
+            "get_client",
+            return_value=SimpleNamespace(
+                get_saisons_async=AsyncMock(return_value=[{"code": "2026-2027"}])
+            ),
+        ):
+            r_ok_hdr = await ac.get(
+                "/api/v1/saisons", headers={"X-API-Key": "secret-key-1"}
+            )
+            assert r_ok_hdr.status_code == 200
+
+            r_ok_bearer = await ac.get(
+                "/api/v1/saisons",
+                headers={"Authorization": "Bearer secret-key-2"},
+            )
+            assert r_ok_bearer.status_code == 200
+
+            r_ok_origin = await ac.get(
+                "/api/v1/saisons",
+                headers={"Origin": "https://allowed.example.com"},
+            )
+            assert r_ok_origin.status_code == 200

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import hmac
 import os
 import threading
 import time
@@ -97,6 +98,70 @@ async def validation_exception_handler(
     )
 
 
+def _is_trusted_origin(request: Request, trusted_origins: list[str]) -> bool:
+    if not trusted_origins:
+        return False
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if origin and origin in trusted_origins:
+        return True
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        for allowed in trusted_origins:
+            if referer == allowed or referer.startswith(allowed + "/"):
+                return True
+    return False
+
+
+async def api_key_auth_middleware(request: Request, call_next):
+    """Optional API key guard enabled only when FFBB_API_KEY is configured."""
+    raw_keys = os.getenv("FFBB_API_KEY", "").strip()
+    if (
+        not raw_keys
+        or request.method == "OPTIONS"
+        or not request.url.path.startswith("/api/")
+    ):
+        return await call_next(request)
+
+    allow_assets = os.getenv("FFBB_API_KEY_ALLOW_ASSETS", "1").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if allow_assets and request.url.path.startswith("/api/v1/assets/"):
+        return await call_next(request)
+
+    trusted_raw = os.getenv("FFBB_API_KEY_TRUSTED_ORIGINS", "")
+    trusted_origins = [
+        o.strip().rstrip("/") for o in trusted_raw.split(",") if o.strip()
+    ]
+    if _is_trusted_origin(request, trusted_origins):
+        return await call_next(request)
+
+    provided = (request.headers.get("x-api-key") or "").strip()
+    if not provided:
+        auth = (request.headers.get("authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            provided = auth[7:].strip()
+
+    expected_keys = [k.strip() for k in raw_keys.split(",") if k.strip()]
+    if provided and any(hmac.compare_digest(provided, k) for k in expected_keys):
+        return await call_next(request)
+
+    return JSONResponse(
+        status_code=401,
+        content={
+            "detail": "Clé API requise.",
+            "error": {
+                "code": "UNAUTHORIZED",
+                "message": "Clé API requise.",
+                "status": 401,
+            },
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def request_id_and_security_headers_middleware(request: Request, call_next):
     req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
     token = set_request_id(req_id)
@@ -159,5 +224,6 @@ def register_middlewares_and_handlers(app: FastAPI) -> None:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.middleware("http")(api_key_auth_middleware)
     app.middleware("http")(request_id_and_security_headers_middleware)
     app.middleware("http")(prometheus_metrics_middleware)

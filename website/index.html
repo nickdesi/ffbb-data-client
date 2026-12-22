@@ -512,7 +512,7 @@
                     <span class="chip chip-indigo">RÉFÉRENCE REST API (SSR)</span>
                     <h2>Comment interroger l'API REST FFBB sans clé API ?</h2>
                     <p style="max-width: 780px; margin: 0.75rem auto 0; color: #cbd5e1; line-height: 1.65;">
-                        L'API REST publique <code>https://ffbb-api.desimone.fr</code> expose des endpoints JSON prêts à l'emploi en moins de 400 ms, sans authentification. En production, elle s'appuie sur Directus officiel via relais Cloudflare Worker (saison complète, classements et horaires nationaux) avec repli automatique sur Meilisearch FFBB.
+                        L'API REST FastAPI intégrée au package expose des endpoints JSON prêts à l'emploi en moins de 400 ms (auto-hébergeable en 1 commande via <code>uvicorn</code>). En mode Directus-First (avec passerelle Edge optionnelle), elle fournit la saison complète, les classements et les horaires nationaux avec repli automatique sur Meilisearch FFBB.
                     </p>
                 </div>
                 <div style="overflow-x: auto; background: rgba(15,23,42,0.75); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; margin-top: 1.75rem;">

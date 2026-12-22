@@ -13,7 +13,7 @@
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/nickdesi)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Soutenir-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/nickdesi)
 
-[Documentation](https://ffbb-api.desimone.fr/docs) · [API publique](https://ffbb-api.desimone.fr/) · [Exemples](examples/) · [Changelog](CHANGELOG.md)
+[Documentation](docs/) · [Exemples](examples/) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -330,6 +330,8 @@ Le SDK fonctionne sans fichier de configuration. Les variables suivantes permett
 | `API_FFBB_APP_BEARER_TOKEN` | résolution automatique | Jeton Directus explicite |
 | `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL de base Directus (ou passerelle HTTP lecture seule personnalisée) |
 | `FFBB_DIRECTUS_PROXY_SECRET` | — | Secret partagé optionnel envoyé vers une passerelle HTTP personnalisée |
+| `FFBB_API_KEY` | — | Optionnel : active l'authentification par clé API (`X-API-Key` ou `Bearer`) sur `/api/*` pour privatiser une instance FastAPI |
+| `FFBB_API_KEY_TRUSTED_ORIGINS` | — | Optionnel : origines autorisées (`Origin`/`Referer`, séparées par des virgules) lorsque `FFBB_API_KEY` est active |
 | `FFBB_USER_AGENT` | défaut SDK | User-Agent HTTP personnalisable |
 | `HTTP_PROXY` | aucun | Proxy HTTP sortant |
 | `HTTPS_PROXY` | aucun | Proxy HTTPS sortant |
@@ -348,8 +350,8 @@ client = FFBBDataClient.create(
 | Environnement | Configuration recommandée | Comportement |
 | --- | --- | --- |
 | **Poste local / serveur standard** | Défaut (`FFBB_ENABLE_DIRECTUS=1`) | Données officielles Directus temps réel + repli automatique Meilisearch |
-| **CI / GitHub Actions / Cloud (sans passerelle)** | `FFBB_ENABLE_DIRECTUS=0` ou appel direct à l'API REST hébergée (`https://ffbb-api.desimone.fr`) | Zéro log d'erreur amont (en mode `0`, dépend du délai de réindexation Meilisearch FFBB) |
-| **Production / CI autonome temps réel** | `FFBB_ENABLE_DIRECTUS=1` + `API_FFBB_BASE_URL` + `FFBB_DIRECTUS_PROXY_SECRET` (passerelle Edge lecture seule) | Scores temps réel, cache Edge mutualisé et autonomie complète |
+| **CI / GitHub Actions / Cloud (sans passerelle)** | `FFBB_ENABLE_DIRECTUS=0` | Zéro log d'erreur amont (dépend du délai de réindexation Meilisearch FFBB) |
+| **Production / CI autonome temps réel** | `FFBB_ENABLE_DIRECTUS=1` + `API_FFBB_BASE_URL` + `FFBB_DIRECTUS_PROXY_SECRET` (votre propre passerelle Edge lecture seule) | Scores temps réel, cache Edge mutualisé et autonomie complète sans dépendre d'un tiers |
 
 ### Passerelle HTTP & Cache Edge (optionnel)
 
