@@ -115,7 +115,7 @@
         {
           "@type": "WebAPI",
           "@id": "https://ffbb-api.desimone.fr/#webapi",
-          "name": "API REST FFBB (FastAPI Meilisearch-First)",
+          "name": "API REST FFBB (FastAPI Directus + Meilisearch)",
           "description": "API REST publique et gratuite pour consulter les clubs, poules, classements, matchs récents et scores en direct de la FFBB sans authentification.",
           "url": "https://ffbb-api.desimone.fr/",
           "documentation": "https://ffbb-api.desimone.fr/docs",
@@ -229,7 +229,7 @@
                         <span class="chip chip-orange">🏀 API FFBB 2026</span>
                         <span class="chip chip-live"><span class="live-pulse"></span> SCORES EN DIRECT</span>
                         <span class="chip chip-mint">⚡ v2.5.4 ASYNC</span>
-                        <span class="chip chip-indigo">⚡ Meilisearch-First</span>
+                        <span class="chip chip-indigo">⚡ Directus + Edge Cache</span>
                     </div>
                     <h1 class="hero-title">
                         L'API <span class="text-gradient">FFBB</span> moderne & Open Data du Basket Français.
@@ -458,7 +458,7 @@
                             </tr>
                             <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
                                 <td style="padding: 0.85rem 1rem; font-weight: 600;">⚡ Source Primaire</td>
-                                <td style="padding: 0.85rem 1rem; color: #34d399;">✅ 100 % Meilisearch-First (&lt; 40 ms)</td>
+                                <td style="padding: 0.85rem 1rem; color: #34d399;">✅ Directus-First + Edge Cache &amp; Repli Meilisearch</td>
                                 <td style="padding: 0.85rem 1rem; color: #ef4444;">❌ Lent / non indexé</td>
                             </tr>
                             <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
@@ -485,7 +485,7 @@
                         <span class="chip chip-orange">SDK &amp; REST API</span>
                         <h3>Intégrez les données FFBB dans vos applications et scripts</h3>
                         <p>
-                            Propulsé par <code>ffbb-data-client</code> (Meilisearch-First), interrogez directement les clubs, poules, classements et rencontres via l'API REST ou le SDK Python.
+                            Propulsé par <code>ffbb-data-client</code> (Directus-First + Edge Cache &amp; Meilisearch), interrogez directement les clubs, poules, classements et rencontres via l'API REST ou le SDK Python.
                         </p>
                         <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
                             <a href="/docs" class="btn btn-primary">⚡ Documentation Swagger</a>
@@ -681,7 +681,7 @@ asyncio.<span style="color: #d2a8ff;">run</span>(main())</code></pre>
                             <span class="faq-plus">+</span>
                         </div>
                         <div class="faq-answer-row">
-                            <p>Les anciennes bibliothèques ne sont plus maintenues et utilisent d'anciennes structures bloquantes. <code>ffbb-data-client</code> est la solution de référence 2026 : asynchrone, modèles Pydantic v2 validés et support des scores en direct via Meilisearch-First.</p>
+                            <p>Les anciennes bibliothèques ne sont plus maintenues et utilisent d'anciennes structures bloquantes. <code>ffbb-data-client</code> est la solution de référence 2026 : asynchrone, modèles Pydantic v2 validés et support des scores en direct avec architecture Directus-First, Edge Cache et repli Meilisearch.</p>
                         </div>
                     </div>
 

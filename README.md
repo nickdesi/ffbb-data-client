@@ -462,7 +462,7 @@ src/ffbb_data_client/
 
 Principes actuels :
 
-- Meilisearch-first pour les recherches ;
+- Directus-first (via relais Cloudflare Worker) pour les entités officielles fraîches, avec Meilisearch pour la recherche plein texte et le repli automatique ;
 - objets typés pour les résultats publics, avec dataclasses et Pydantic ;
 - interfaces synchrones et asynchrones en miroir ;
 - fallback défensif lorsque l’aval upstream est indisponible ;

@@ -1,7 +1,7 @@
 # FFBB Data Client (API FFBB Python SDK) - Guide Complet
 
 ## Description
-`ffbb-data-client` est la bibliothèque Python de référence pour interagir avec les données publiques et l'API de la Fédération Française de BasketBall (FFBB). Conçue pour remplacer les anciens paquets obsolètes (`ffbb-api-client`, `ffbb-api-client-v2`), elle propose une architecture moderne avec modèles Pydantic v2, exécution asynchrone, cache HTTP SQLite et fast-path Meilisearch-First.
+`ffbb-data-client` est la bibliothèque Python de référence pour interagir avec les données publiques et l'API de la Fédération Française de BasketBall (FFBB). Conçue pour remplacer les anciens paquets obsolètes (`ffbb-api-client`, `ffbb-api-client-v2`), elle propose une architecture moderne avec modèles Pydantic v2, exécution asynchrone, cache Edge/SQLite et architecture hybride Directus-First (via relais Cloudflare Worker) avec recherche et repli automatique Meilisearch.
 
 ## Installation
 ```bash
