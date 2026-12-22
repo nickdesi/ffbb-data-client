@@ -383,26 +383,25 @@ Certaines méthodes de lecture peuvent retourner `None` lorsque la ressource est
 
 ## Architecture
 
-### Architecture de production (Edge, Homelab, Worker & Résilience)
+### Architecture de déploiement (Edge, API FastAPI, Worker & Résilience)
 
 ```mermaid
 flowchart TB
     subgraph Clients["Consommateurs"]
-        SCBA["scba.desimone.fr\n(Vercel)"]
-        HOOPS["hoops63.desimone.fr\n(WordPress)"]
-        HA["Home Assistant\n& Clients externes"]
+        WEB["Applications Web\n& Sites Clubs"]
+        SDK["SDK Python\n& Clients HTTP"]
+        AUTO["Intégrations\n& Automatisations"]
     end
 
-    subgraph CF_API["Cloudflare Edge — ffbb-api.desimone.fr"]
-        WAF_API["WAF Zone desimone.fr\n(dotfiles, bots, hôtes décommissionnés)"]
-        EDGE_CACHE["Cache Edge Cloudflare (~76% HIT)\ns-maxage=30s..24h · SWR · stale-if-error=86400"]
+    subgraph CF_API["CDN Edge & WAF (API Publique)"]
+        WAF_API["WAF Edge\n(filtrage bots & sondes)"]
+        EDGE_CACHE["Cache Edge\ns-maxage=30s..24h · SWR · stale-if-error=86400"]
     end
 
-    subgraph LAN["Homelab LAN (Proxmox / Dokploy)"]
-        ADGUARD["AdGuard Home (192.168.1.31)\nSplit-DNS *.desimone.fr\nExclusion: @@||ffbb-proxy.desimone.fr^"]
-        ZORAXY["Zoraxy Reverse Proxy\n(192.168.1.119)"]
+    subgraph HOST["Serveur Applicatif"]
+        PROXY["Reverse Proxy HTTPS"]
 
-        subgraph APP["Conteneur FastAPI — ffbb-data-client (768 MiB · 2 workers Uvicorn)"]
+        subgraph APP["Conteneur FastAPI — ffbb-data-client (multi-workers Uvicorn)"]
             ROUTERS["Routers FastAPI\n/club · /poule · /competition · /rencontre\n/salle · /search · /lives · /assets (GET+HEAD)"]
             SF_CACHE["AsyncSingleflightCache\n(LRU borné + asyncio.shield)\nIsolation mode Directus/Meilisearch"]
             PIPELINE["DataSourcePipeline\n• Directus-first (FFBB_ENABLE_DIRECTUS=1)\n• Rate Limiter AIMD (429) & Fast-Fail\n• Disjoncteur WAF BunnyCDN (30s)\n• 403 Directus → 404 cachable | WAF → 503"]
@@ -412,7 +411,7 @@ flowchart TB
         end
     end
 
-    subgraph CF_WORKER["Cloudflare Edge — ffbb-proxy.desimone.fr (IP sortantes Cloudflare)"]
+    subgraph CF_WORKER["Relais Edge — Cloudflare Worker (Custom Domain)"]
         WAF_PROXY["WAF Liste Blanche\nBloque tout trafic sans\nX-FFBB-Proxy-Secret (hors /health)"]
         WORKER["Worker ffbb-directus-proxy\n• Vérification secret temps constant\n• caches.default (clé sans Authorization)\n• /items/configuration exclu du cache\n• x-worker-cache-status: HIT | MISS"]
     end
@@ -424,15 +423,14 @@ flowchart TB
         GH_REL["GitHub Release logos-national\nSync quotidienne par ETag"]
     end
 
-    SCBA & HOOPS & HA -->|HTTPS| WAF_API --> EDGE_CACHE
-    EDGE_CACHE -->|MISS / EXPIRED| ZORAXY --> ROUTERS
+    WEB & SDK & AUTO -->|HTTPS| WAF_API --> EDGE_CACHE
+    EDGE_CACHE -->|MISS / EXPIRED| PROXY --> ROUTERS
     ROUTERS --> SF_CACHE --> PIPELINE
     ROUTERS --> LOGOS
     PIPELINE --> SQLITE
     WATCHDOG -.->|Surveille & purge| SF_CACHE & SQLITE
 
-    PIPELINE -->|"DNS via AdGuard (188.114.96.2)\nX-FFBB-Proxy-Secret"| WAF_PROXY --> WORKER
-    ADGUARD -.->|Résolution LAN| PIPELINE
+    PIPELINE -->|"HTTPS + X-FFBB-Proxy-Secret"| WAF_PROXY --> WORKER
     WORKER -->|"GET /items, /assets, /json\n(timeout 12s)"| DIRECTUS
 
     PIPELINE -->|"Recherches & fallback\n(DEGRADED_CACHE_CONTROL)"| MEILI
@@ -444,9 +442,9 @@ flowchart TB
 
 | Couche | Rôle | TTL / Comportement clé |
 | --- | --- | --- |
-| **Cloudflare Edge (`ffbb-api.desimone.fr`)** | Absorbe ~73–76 % du trafic avant le homelab | `s-maxage`: `30s` (`/lives`), `600s`→`21600s` (match-aware), `21600s` (équipes/compétitions), `86400s` (salles/logos), `3600s` (`404`) + **`stale-if-error=86400`** |
+| **CDN Edge (API publique)** | Absorbe la majorité du trafic en lecture avant l'origine | `s-maxage`: `30s` (`/lives`), `600s`→`21600s` (match-aware), `21600s` (équipes/compétitions), `86400s` (salles/logos), `3600s` (`404`) + **`stale-if-error=86400`** |
 | **API FastAPI (`AsyncSingleflightCache`)** | Dédoublonne les rafales concurrentes (`asyncio.shield`) | Caches LRU bornés par endpoint ; **aucune mise en cache des replis dégradés** (`DEGRADED_CACHE_CONTROL`) |
-| **Worker (`ffbb-proxy.desimone.fr`)** | Contourne le blocage IP résidentielle BunnyCDN | Protégé par WAF liste blanche + `X-FFBB-Proxy-Secret` ; **`caches.default`** (`60s` `/items/`, `600s` salles/saisons/compétitions, `86400s` assets, `0s` `/items/configuration`) |
+| **Relais Worker (`ffbb-directus-proxy`)** | Relais lecture seule vers Directus via IP Edge | Protégé par WAF liste blanche + `X-FFBB-Proxy-Secret` ; **`caches.default`** (`60s` `/items/`, `600s` salles/saisons/compétitions, `86400s` assets, `0s` `/items/configuration`) |
 | **Résilience `403` / `429` / RAM** | Zéro `500` sur archives, zéro tempête WAF, RSS maîtrisée | `403` Directus → fallback Meilisearch puis `404` cachable ; BunnyCDN WAF → disjoncteur `30s` + `503 Retry-After` ; watchdog `purge + shrink_memory + gc + malloc_trim(0)` |
 
 ### Organisation du package Python
