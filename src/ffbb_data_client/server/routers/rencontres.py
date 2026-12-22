@@ -20,7 +20,7 @@ router = APIRouter()
 
 
 def get_client() -> Any:
-    from ..app import get_client as _default_get_client
+    from ..compat import get_client as _default_get_client
 
     return api_attr("get_client", _default_get_client)()
 

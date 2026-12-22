@@ -301,31 +301,6 @@ def trim_runtime_caches(aggressive: bool = False) -> int:
         ):
             evicted += heavy.trim_to_fraction(0.5)
 
-    try:
-        from .routers import assets as _assets_router
-
-        now = time.monotonic()
-        with _assets_router._asset_cache_lock:
-            expired_assets = [
-                k
-                for k, (exp, _) in _assets_router._asset_cache_meta.items()
-                if now > exp
-            ]
-            for k in expired_assets:
-                _assets_router._asset_bytes_cache.pop(k, None)
-                _assets_router._asset_cache_meta.pop(k, None)
-            evicted += len(expired_assets)
-            if aggressive:
-                target = len(_assets_router._asset_bytes_cache) // 2
-                while len(_assets_router._asset_bytes_cache) > target:
-                    evicted_key, _ = _assets_router._asset_bytes_cache.popitem(
-                        last=False
-                    )
-                    _assets_router._asset_cache_meta.pop(evicted_key, None)
-                    evicted += 1
-    except Exception:
-        pass
-
     return evicted
 
 

@@ -1,6 +1,6 @@
 """FastAPI routers for the FFBB Data Client API server."""
 
-from .assets import _national_logos_sync_loop
+from .assets import _national_logos_sync_loop, trim_asset_cache
 from .assets import router as assets_router
 from .clubs import router as clubs_router
 from .ops import register_static_routes
@@ -18,4 +18,5 @@ __all__ = [
     "register_static_routes",
     "rencontres_router",
     "search_router",
+    "trim_asset_cache",
 ]

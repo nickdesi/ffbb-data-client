@@ -65,9 +65,28 @@ _LOCAL_LOGO_EXTS = (
 
 
 def get_client() -> Any:
-    from ..app import get_client as _default_get_client
+    from ..compat import get_client as _default_get_client
 
     return api_attr("get_client", _default_get_client)()
+
+
+def trim_asset_cache(aggressive: bool = False) -> int:
+    """Purge expired in-memory asset entries; optionally halve remaining entries."""
+    now = time.monotonic()
+    evicted = 0
+    with _asset_cache_lock:
+        expired_assets = [k for k, (exp, _) in _asset_cache_meta.items() if now > exp]
+        for k in expired_assets:
+            _asset_bytes_cache.pop(k, None)
+            _asset_cache_meta.pop(k, None)
+        evicted += len(expired_assets)
+        if aggressive:
+            target = len(_asset_bytes_cache) // 2
+            while len(_asset_bytes_cache) > target:
+                evicted_key, _ = _asset_bytes_cache.popitem(last=False)
+                _asset_cache_meta.pop(evicted_key, None)
+                evicted += 1
+    return evicted
 
 
 def _national_logos_dir() -> Path:

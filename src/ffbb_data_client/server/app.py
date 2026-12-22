@@ -13,9 +13,12 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 
-from ..clients.ffbb_data_client import FFBBDataClient
 from ..utils.retry_utils import aclose_default_clients
 from ..utils.secure_logging import get_secure_logger
+from .cache import trim_runtime_caches
+from .compat import _client as _client
+from .compat import aclose_client
+from .compat import get_client as get_client
 from .middleware import _get_process_rss_mb, register_middlewares_and_handlers
 from .routers import (
     _national_logos_sync_loop,
@@ -26,19 +29,10 @@ from .routers import (
     register_static_routes,
     rencontres_router,
     search_router,
+    trim_asset_cache,
 )
 
 logger = get_secure_logger("ffbb_data_client.api")
-
-_client: FFBBDataClient | None = None
-
-
-def get_client() -> FFBBDataClient:
-    """Return the global FFBBDataClient singleton."""
-    global _client
-    if _client is None:
-        _client = FFBBDataClient.create()
-    return _client
 
 
 def _resolve_watchdog_thresholds_mb() -> tuple[float, float]:
@@ -61,13 +55,13 @@ def _malloc_trim() -> None:
         libc = ctypes.CDLL("libc.so.6")
         libc.malloc_trim(0)
     except Exception:
-        pass
+        # Best-effort OS heap trim: unavailable on macOS/musl/non-glibc platforms.
+        return
 
 
 async def _memory_watchdog_task() -> None:
     """Watchdog périodique pour prévenir toute fuite mémoire et recycler le worker si nécessaire."""
     from ..helpers.poule_archive import shrink_archive_memory
-    from .cache import trim_runtime_caches
 
     gc_mb, max_rss_mb = _resolve_watchdog_thresholds_mb()
     while True:
@@ -75,13 +69,17 @@ async def _memory_watchdog_task() -> None:
         try:
             rss_mb = _get_process_rss_mb()
             if rss_mb > gc_mb:
-                evicted = trim_runtime_caches(aggressive=False)
+                evicted = trim_runtime_caches(aggressive=False) + trim_asset_cache(
+                    aggressive=False
+                )
                 shrink_archive_memory()
                 gc.collect()
                 _malloc_trim()
                 new_rss_mb = _get_process_rss_mb()
                 if new_rss_mb > max_rss_mb:
-                    evicted += trim_runtime_caches(aggressive=True)
+                    evicted += trim_runtime_caches(aggressive=True) + trim_asset_cache(
+                        aggressive=True
+                    )
                     shrink_archive_memory()
                     gc.collect()
                     _malloc_trim()
@@ -119,10 +117,7 @@ async def lifespan(app: FastAPI):
         from ..helpers.meilisearch_fallback import aclose_sportsregions_client
         from ..helpers.poule_archive import close_archive
 
-        global _client
-        if _client is not None:
-            await _client.aclose()
-            _client = None
+        await aclose_client()
         if hasattr(scorenco_fallback, "aclose"):
             await scorenco_fallback.aclose()
         await aclose_sportsregions_client()
