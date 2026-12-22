@@ -1,8 +1,8 @@
 # FFBB Data Client SDK
 
 > ⚠️ **Fichier auto-généré** par `tools/update_agents_md.py` — ne pas modifier manuellement.
-> Dernière mise à jour : ffbb-data-client | SDK total : ~23973 lignes de code
-> (clients: 6534, models: 9825, utils: 3189, helpers: 4425)
+> Dernière mise à jour : ffbb-data-client | SDK total : ~24012 lignes de code
+> (clients: 6534, models: 9825, utils: 3206, helpers: 4447)
 
 ## Langue
 Tous les documents de travail (walkthrough.md, implementation_plan.md) DOIVENT être en français.
@@ -82,10 +82,10 @@ src/ffbb_data_client/
 ├── clients/               # Clients d'API (REST et Meilisearch) et façades (≈6534 lignes)
 ├── config.py              # Configuration centralisée (URLs, Headers, Endpoints, Facettes)
 ├── data/                  # Ressources et données statiques
-├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈4425 lignes)
+├── helpers/               # Méthodes utilitaires pour requêtes HTTP et mapping (≈4447 lignes)
 ├── models/                # Modèles de données Pydantic type-safe (≈9825 lignes)
 ├── py.typed               # Marqueur pour la compatibilité avec mypy
-└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈3189 lignes)
+└── utils/                 # Gestionnaires transversaux (cache, jetons de sécurité, validation) (≈3206 lignes)
 ```
 
 ## Conventions de code

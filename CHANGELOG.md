@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.4] - 2026-12-22
+
+### Fixed
+- **Gestion `403` Directus & BunnyCDN WAF (`pipeline.py`)** : dans `DataSourcePipeline.resolve`, les `403` Directus (saisons archivées / champs restreints sur `rencontre`, `salle`, etc.) tentent désormais d'abord le fallback Meilisearch puis renvoient un `HTTP 404` cachable (`Cache-Control: public, max-age=300, s-maxage=3600`) au lieu d'un `500` ; les blocages BunnyCDN WAF sans fallback renvoient `HTTP 503` (`Cache-Control: no-store`, `Retry-After: 30`).
+- **Disjoncteur BunnyCDN WAF (`retry_utils.py`, `http_requests_utils.py`)** : désactivation de la rotation multi-User-Agent en mode proxy Cloudflare Worker (`X-FFBB-Proxy-Secret`), maintien du circuit WAF fermé pendant les sondes UA en mode direct (`bypass_waf_circuit=True`), et déduplication du log d'avertissement à 1 entrée par fenêtre de cooldown.
+- **Support `HEAD /api/v1/assets/{asset_id}` (`assets.py`)** : ajout de la route `HEAD` avec `Content-Length`, `ETag`, `Cache-Control` et corps vide (plus `304` sur `If-None-Match`), éliminant les erreurs `HTTP 405`.
+- **Parité `_parse_match_time` & invalidation cache logos (`clubs.py`, `assets.py`, `ops.py`)** : restauration de la parité horaire, invalidation automatique du cache mémoire logo lors d'une mise à jour fichier sur disque, exposition des tailles des caches singleflight dans `/metrics` et nettoyage des alertes CodeQL.
+
+### Performance & Resilience
+- **Cloudflare Worker Edge Cache (`workers/ffbb-directus-proxy/`)** : mise en cache réelle via `caches.default` sur Custom Domain (`ffbb-proxy.desimone.fr`) avec clé normalisée sans `Authorization`, exclusion stricte de `/items/configuration` (jetons), et propagation de `cf-cache-status`, `age` et `x-worker-cache-status`.
+- **Protection `stale-if-error` (`cache.py`, routers)** : ajout de `stale-if-error=86400` (`300` sur `/lives`, `604800` sur `/assets`) sur les en-têtes `Cache-Control` publics pour servir la dernière réponse valide en cas de `5xx` amont.
+- **Réduction de la dérive RAM (`app.py`, `cache.py`, `poule_archive.py`)** : purge proactive des entrées LRU expirées (`purge_expired` / `trim_runtime_caches`), bornage SQLite (`PRAGMA cache_size=-4000`, `mmap_size=0`, `PRAGMA shrink_memory`) et `malloc_trim(0)` glibc dans le watchdog mémoire avant tout recyclage `SIGTERM`.
+
 ## [2.5.3] - 2026-12-22
 
 ### Fixed

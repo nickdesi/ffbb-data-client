@@ -1,6 +1,17 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.3 (Latest Release)
+## Version 2.5.4 (Latest Release)
+
+### 🚀 Zéro 500 sur archives Directus, Edge Cache Worker (`caches.default`), `stale-if-error` & Purge RAM
+- **Élimination des `500` sur `403` Directus & BunnyCDN WAF** : `DataSourcePipeline.resolve` tente le fallback Meilisearch puis convertit les `403` Directus (archives / champs restreints sur `rencontre`, `salle`, etc.) en `404` cachable (`s-maxage=3600`) et les blocages BunnyCDN WAF en `503` (`Retry-After: 30`, `no-store`).
+- **Disjoncteur WAF durci** : plus de rafale de 4 retries UA en mode proxy Worker (`X-FFBB-Proxy-Secret`), circuit maintenu fermé pendant les sondes directes et log d'avertissement dédupliqué.
+- **Support `HEAD /api/v1/assets/{asset_id}`** : suppression des `405` avec en-têtes complets (`Content-Length`, `ETag`, `304`) et invalidation automatique lors d'une mise à jour locale.
+- **Cloudflare Worker `ffbb-directus-proxy` (`ffbb-proxy.desimone.fr`)** : activation du cache Edge `caches.default` (clé normalisée sans `Authorization`, `/items/configuration` exclu) et exposition de `x-worker-cache-status` (`MISS` → `HIT`).
+- **`stale-if-error` & maîtrise RAM** : ajout de `stale-if-error=86400` sur les `Cache-Control` publics, purge proactive des caches LRU expirés (`trim_runtime_caches`), bornage SQLite (`PRAGMA cache_size=-4000`, `shrink_memory`) et `malloc_trim(0)` glibc dans le watchdog mémoire.
+
+---
+
+## Version 2.5.3
 
 ### 🛡️ Fraîcheur Directus, Intégrité des Caches & Refactorisation `get_club_matches`
 - **Fraîcheur des engagements `/api/v1/club/{id}/teams` (`#79`)** : lorsque Directus est activé (`FFBB_ENABLE_DIRECTUS=1`), l'endpoint interroge désormais Directus en priorité (cache singleflight 10 min `_club_teams_cache`) avec repli automatique Meilisearch (`DEGRADED_CACHE_CONTROL`) uniquement en cas d'indisponibilité ou de cooldown `429`. Les nouvelles phases (ex. Phase 3) apparaissent immédiatement sans attendre la réindexation Meilisearch.
