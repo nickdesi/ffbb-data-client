@@ -249,6 +249,8 @@ Générateurs disponibles :
 
 ## API REST optionnelle
 
+> **Auto-hébergement uniquement** : ce projet ne fournit **aucune instance publique partagée**. Chaque utilisateur ou organisation doit utiliser le SDK directement ou héberger sa propre instance FastAPI (et, si besoin, sa propre passerelle Edge).
+
 Après installation de l’extra `server`, le package peut démarrer une API FastAPI :
 
 ```bash
