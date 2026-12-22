@@ -155,3 +155,81 @@ def test_r06_load_local_logo_and_lru_cache(tmp_path, monkeypatch):
 
     time.sleep(0.06)
     assert cache.get("k1") is None  # expired by TTL
+
+
+@pytest.mark.asyncio
+async def test_pipeline_directus_403_returns_cacheable_404_and_bunnycdn_returns_503(
+    monkeypatch,
+):
+    from fastapi import HTTPException, Response
+
+    from ffbb_data_client.exceptions import FFBBAuthenticationError
+    from ffbb_data_client.server.cache import (
+        DEGRADED_CACHE_CONTROL,
+        NOT_FOUND_CACHE_CONTROL,
+    )
+    from ffbb_data_client.server.pipeline import DataSourcePipeline
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+
+    class FFBBDataClient:
+        pass
+
+    fake_client = FFBBDataClient()
+
+    # 1. Directus 403 (archived item) with empty Meilisearch -> cacheable 404
+    async def _directus_403():
+        raise FFBBAuthenticationError(
+            "FFBB access denied by Directus (HTTP 403). Probable cause: archived-season item.",
+            403,
+        )
+
+    async def _meili_none():
+        return None
+
+    with pytest.raises(HTTPException) as exc_info:
+        await DataSourcePipeline.resolve(
+            fake_client,
+            meilisearch_fn=_meili_none,
+            directus_fn=_directus_403,
+            not_found_detail="Rencontre 200000015076386 introuvable.",
+            error_context="Erreur rencontre",
+        )
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.headers == {"Cache-Control": NOT_FOUND_CACHE_CONTROL}
+
+    # 2. Directus 403 with Meilisearch hit -> 200 degraded fallback
+    async def _meili_hit():
+        return {"id": "350761", "libelle": "Gymnase Test"}
+
+    resp = Response()
+    data = await DataSourcePipeline.resolve(
+        fake_client,
+        meilisearch_fn=_meili_hit,
+        directus_fn=_directus_403,
+        not_found_detail="Salle 350761 introuvable.",
+        error_context="Erreur salle",
+        response=resp,
+    )
+    assert data == {"id": "350761", "libelle": "Gymnase Test"}
+    assert resp.headers["Cache-Control"] == DEGRADED_CACHE_CONTROL
+
+    # 3. BunnyCDN WAF 403 with empty Meilisearch -> 503 Retry-After (not 500)
+    async def _bunny_403():
+        raise FFBBAuthenticationError(
+            "FFBB access blocked by CDN (403 BunnyCDN WAF).", 403
+        )
+
+    with pytest.raises(HTTPException) as bunny_exc:
+        await DataSourcePipeline.resolve(
+            fake_client,
+            meilisearch_fn=_meili_none,
+            directus_fn=_bunny_403,
+            not_found_detail="Compétition 200000002904114 introuvable.",
+            error_context="Erreur compétition",
+        )
+    assert bunny_exc.value.status_code == 503
+    assert bunny_exc.value.headers == {
+        "Cache-Control": "no-store",
+        "Retry-After": "30",
+    }

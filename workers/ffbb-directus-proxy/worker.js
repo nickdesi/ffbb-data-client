@@ -140,12 +140,18 @@ export default {
       "last-modified",
       "content-disposition",
       "retry-after",
+      "cf-cache-status",
+      "age",
     ]) {
       const val = upstreamResp.headers.get(h);
       if (val) respHeaders.set(h, val);
     }
     respHeaders.set("x-proxy-by", "ffbb-directus-worker");
     respHeaders.set("x-upstream-status", String(upstreamResp.status));
+    respHeaders.set(
+      "x-worker-cache-status",
+      upstreamResp.headers.get("cf-cache-status") || "NONE"
+    );
 
     return new Response(upstreamResp.body, {
       status: upstreamResp.status,

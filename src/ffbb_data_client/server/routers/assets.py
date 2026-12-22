@@ -231,6 +231,10 @@ async def _national_logos_sync_loop() -> None:
     summary="Proxy d'assets et logos FFBB (anti-blocage BunnyCDN)",
     response_description="Image binaire du logo de club ou de compétition",
 )
+@router.head(
+    "/api/v1/assets/{asset_id}",
+    include_in_schema=False,
+)
 async def get_asset(
     request: Request,
     asset_id: str = PathParam(
@@ -244,6 +248,7 @@ async def get_asset(
     if not _ASSET_UUID_RE.match(clean_id):
         raise HTTPException(status_code=400, detail="Identifiant d'asset invalide.")
 
+    is_head = request.method == "HEAD"
     if_none_match = request.headers.get("if-none-match", "")
 
     def _build_asset_headers(payload: bytes, mt: str) -> tuple[str, dict[str, str]]:
@@ -256,6 +261,17 @@ async def get_asset(
         if mt == "image/svg+xml":
             headers["Content-Security-Policy"] = "sandbox"
         return etag_val, headers
+
+    def _build_asset_response(
+        payload: bytes, mt: str, headers: dict[str, str]
+    ) -> Response:
+        if is_head:
+            return Response(
+                content=b"",
+                media_type=mt,
+                headers={**headers, "Content-Length": str(len(payload))},
+            )
+        return Response(content=payload, media_type=mt, headers=headers)
 
     with _asset_cache_lock:
         cached_entry = _asset_bytes_cache.get(clean_id)
@@ -283,11 +299,7 @@ async def get_asset(
         etag, asset_headers = _build_asset_headers(cached_bytes, cached_media)
         if if_none_match and etag in if_none_match:
             return Response(status_code=304, headers=asset_headers)
-        return Response(
-            content=cached_bytes,
-            media_type=cached_media,
-            headers=asset_headers,
-        )
+        return _build_asset_response(cached_bytes, cached_media, asset_headers)
 
     from ...helpers.http_requests_utils import http_get_async
 
@@ -395,8 +407,4 @@ async def get_asset(
     if if_none_match and etag in if_none_match:
         return Response(status_code=304, headers=resp_headers)
 
-    return Response(
-        content=content_bytes,
-        media_type=media_type,
-        headers=resp_headers,
-    )
+    return _build_asset_response(content_bytes, media_type, resp_headers)

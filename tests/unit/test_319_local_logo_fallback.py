@@ -119,6 +119,32 @@ async def test_get_asset_serves_local_scabb_svg_without_directus():
 
 
 @pytest.mark.asyncio
+async def test_head_asset_returns_headers_without_body():
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    assets_router._asset_bytes_cache.clear()
+    transport = ASGITransport(app=app)
+    with patch(
+        "ffbb_data_client.helpers.http_requests_utils.http_get_async",
+        new=AsyncMock(side_effect=AssertionError("Directus should not be called")),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            head_resp = await ac.head(f"/api/v1/assets/{ORB_LOGO_UUID}")
+            etag = head_resp.headers.get("etag", "")
+            not_modified = await ac.head(
+                f"/api/v1/assets/{ORB_LOGO_UUID}",
+                headers={"If-None-Match": etag},
+            )
+
+    assert head_resp.status_code == 200
+    assert head_resp.content == b""
+    assert head_resp.headers["content-type"].startswith("image/webp")
+    assert int(head_resp.headers["content-length"]) > 0
+    assert etag
+    assert not_modified.status_code == 304
+
+
+@pytest.mark.asyncio
 async def test_national_logos_sync_extracts_safe_files_and_uses_etag(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):

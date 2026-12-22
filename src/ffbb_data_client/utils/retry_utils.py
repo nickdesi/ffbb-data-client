@@ -314,6 +314,7 @@ def _is_bunnycdn_block(response: Any) -> bool:
 # Disjoncteur WAF : un 403 BunnyCDN coupe l'hôte pendant le cooldown (zéro requête sortante).
 _WAF_COOLDOWN_SECONDS = float(os.getenv("FFBB_WAF_COOLDOWN_SECONDS", "30"))
 _waf_blocked_until: dict[str, float] = {}
+_waf_last_log_at: dict[str, float] = {}
 
 
 def waf_blocked_hosts() -> dict[str, int]:
@@ -324,6 +325,7 @@ def waf_blocked_hosts() -> dict[str, int]:
 
 def reset_waf_circuit() -> None:
     _waf_blocked_until.clear()
+    _waf_last_log_at.clear()
 
 
 def reset_host_waf_block(url_or_host: str) -> None:
@@ -367,11 +369,16 @@ def _waf_record(response: Response, url: str) -> None:
     if response.status_code != 403 or not _is_bunnycdn_block(response):
         return
     host = urlparse(url).netloc
-    if host not in _waf_blocked_until:
+    now = time.monotonic()
+    last_logged = _waf_last_log_at.get(host)
+    if host not in _waf_blocked_until and (
+        last_logged is None or (now - last_logged) >= _WAF_COOLDOWN_SECONDS
+    ):
         logger.warning(
             "BunnyCDN WAF 403 sur %s : hôte coupé %ss", host, int(_WAF_COOLDOWN_SECONDS)
         )
-    _waf_blocked_until[host] = time.monotonic() + _WAF_COOLDOWN_SECONDS
+        _waf_last_log_at[host] = now
+    _waf_blocked_until[host] = now + _WAF_COOLDOWN_SECONDS
 
 
 def should_retry(
@@ -486,6 +493,7 @@ def make_http_request_with_retry(
     retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
     timeout_config: TimeoutConfig = DEFAULT_TIMEOUT_CONFIG,
     debug: bool = False,
+    bypass_waf_circuit: bool = False,
 ) -> Response:
     """
     Make an HTTP request with retry logic.
@@ -499,13 +507,17 @@ def make_http_request_with_retry(
         retry_config: Retry configuration.
         timeout_config: Timeout configuration.
         debug: Whether to enable debug logging.
+        bypass_waf_circuit: Skip short-circuit check (used for isolated UA probes).
 
     Returns:
         HTTP response.
     """
 
     url = _validate_url(url)
-    if (blocked := _waf_short_circuit(method, url)) is not None:
+    if (
+        not bypass_waf_circuit
+        and (blocked := _waf_short_circuit(method, url)) is not None
+    ):
         return blocked
 
     is_raw_directus = any(h in url for h in DIRECTUS_HOSTS)
@@ -659,6 +671,7 @@ async def make_http_request_with_retry_async(
     retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
     timeout_config: TimeoutConfig = DEFAULT_TIMEOUT_CONFIG,
     debug: bool = False,
+    bypass_waf_circuit: bool = False,
 ) -> Response:
     """
     Make an async HTTP request with retry logic.
@@ -672,13 +685,17 @@ async def make_http_request_with_retry_async(
         retry_config: Retry configuration.
         timeout_config: Timeout configuration.
         debug: Whether to enable debug logging.
+        bypass_waf_circuit: Skip short-circuit check (used for isolated UA probes).
 
     Returns:
         HTTP response.
     """
 
     url = _validate_url(url)
-    if (blocked := _waf_short_circuit(method, url)) is not None:
+    if (
+        not bypass_waf_circuit
+        and (blocked := _waf_short_circuit(method, url)) is not None
+    ):
         return blocked
 
     is_raw_directus = any(h in url for h in DIRECTUS_HOSTS)

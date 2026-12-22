@@ -723,3 +723,86 @@ async def test_open_waf_circuit_skips_fallback_ua_rotation(
         assert async_client.calls == 0
     finally:
         retry_utils.reset_waf_circuit()
+
+
+@pytest.mark.asyncio
+async def test_proxy_request_skips_ua_rotation_and_logs_waf_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In Worker proxy mode, a BunnyCDN 403 must not trigger 4x UA retries or log spam."""
+    from ffbb_data_client.helpers.http_requests_utils import http_get_async
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    retry_utils.reset_waf_circuit()
+    proxy_url = "https://ffbb-directus-proxy.example.workers.dev/items/test"
+    session = MagicMock()
+    session.get = AsyncMock(
+        return_value=httpx.Response(
+            403,
+            headers={"content-type": "text/html"},
+            text="<html><body>BunnyCDN WAF</body></html>",
+            request=httpx.Request("GET", proxy_url),
+        )
+    )
+
+    try:
+        with caplog.at_level("WARNING", logger="ffbb_data_client.utils.retry_utils"):
+            resp = await http_get_async(
+                proxy_url,
+                {
+                    "user-agent": "FFBB/2.4.1",
+                    "X-FFBB-Proxy-Secret": "test-secret",
+                },
+                cached_session=session,
+            )
+
+        assert resp.status_code == 403
+        assert session.get.await_count == 1
+        assert (
+            waf_blocked_hosts().get("ffbb-directus-proxy.example.workers.dev")
+            is not None
+        )
+        waf_warnings = [
+            rec for rec in caplog.records if "BunnyCDN WAF 403" in rec.getMessage()
+        ]
+        assert len(waf_warnings) == 1
+    finally:
+        retry_utils.reset_waf_circuit()
+
+
+@pytest.mark.asyncio
+async def test_direct_ua_rotation_logs_waf_warning_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Direct-mode UA rotation keeps the WAF circuit closed and logs the warning once."""
+    from ffbb_data_client.helpers.http_requests_utils import http_get_async
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    retry_utils.reset_waf_circuit()
+    direct_url = "https://api.ffbb.com/items/ffbbserver_competitions/1"
+    session = MagicMock()
+    session.get = AsyncMock(
+        return_value=httpx.Response(
+            403,
+            headers={"content-type": "text/html"},
+            text="<html><body>BunnyCDN WAF</body></html>",
+            request=httpx.Request("GET", direct_url),
+        )
+    )
+
+    try:
+        with caplog.at_level("WARNING", logger="ffbb_data_client.utils.retry_utils"):
+            resp = await http_get_async(
+                direct_url,
+                {"user-agent": "BlockedBot/1.0"},
+                cached_session=session,
+            )
+
+        assert resp.status_code == 403
+        assert waf_blocked_hosts().get("api.ffbb.com") is not None
+        waf_warnings = [
+            rec for rec in caplog.records if "BunnyCDN WAF 403" in rec.getMessage()
+        ]
+        assert len(waf_warnings) == 1
+    finally:
+        retry_utils.reset_waf_circuit()

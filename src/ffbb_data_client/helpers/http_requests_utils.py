@@ -90,6 +90,11 @@ def _raise_for_status(response: Response) -> None:
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 
 
+def _is_proxy_request(headers: dict[str, str]) -> bool:
+    """Return True when the request targets the Cloudflare Worker Directus proxy."""
+    return any(k.lower() == "x-ffbb-proxy-secret" for k in headers)
+
+
 def _sanitize_url(url: str) -> str:
     """Validate, sanitize and reconstruct URL target to prevent SSRF (CWE-918)."""
     if not isinstance(url, str) or not url.strip():
@@ -265,6 +270,7 @@ def http_get(
         response.status_code == 403
         and _is_bunnycdn_block(response)
         and not _is_waf_short_circuit(response)
+        and not _is_proxy_request(headers)
     ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
@@ -277,7 +283,6 @@ def http_get(
             headers_copy["user-agent"] = fallback_ua
             if "User-Agent" in headers_copy:
                 del headers_copy["User-Agent"]
-            reset_host_waf_block(url)
             fallback_resp = make_http_request_with_retry(
                 "GET",
                 url,
@@ -286,6 +291,7 @@ def http_get(
                 retry_config=r_config,
                 timeout_config=t_config,
                 debug=debug,
+                bypass_waf_circuit=True,
             )
             if fallback_resp.status_code == 200 or not _is_bunnycdn_block(
                 fallback_resp
@@ -373,6 +379,7 @@ def http_post(
         response.status_code == 403
         and _is_bunnycdn_block(response)
         and not _is_waf_short_circuit(response)
+        and not _is_proxy_request(headers)
     ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
@@ -385,7 +392,6 @@ def http_post(
             headers_copy["user-agent"] = fallback_ua
             if "User-Agent" in headers_copy:
                 del headers_copy["User-Agent"]
-            reset_host_waf_block(url)
             fallback_resp = make_http_request_with_retry(
                 "POST",
                 url,
@@ -395,6 +401,7 @@ def http_post(
                 retry_config=r_config,
                 timeout_config=t_config,
                 debug=debug,
+                bypass_waf_circuit=True,
             )
             if fallback_resp.status_code == 200 or not _is_bunnycdn_block(
                 fallback_resp
@@ -553,6 +560,7 @@ async def http_get_async(
         response.status_code == 403
         and _is_bunnycdn_block(response)
         and not _is_waf_short_circuit(response)
+        and not _is_proxy_request(headers)
     ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
@@ -565,7 +573,6 @@ async def http_get_async(
             headers_copy["user-agent"] = fallback_ua
             if "User-Agent" in headers_copy:
                 del headers_copy["User-Agent"]
-            reset_host_waf_block(url)
             fallback_resp = await make_http_request_with_retry_async(
                 "GET",
                 url,
@@ -574,6 +581,7 @@ async def http_get_async(
                 retry_config=r_config,
                 timeout_config=t_config,
                 debug=debug,
+                bypass_waf_circuit=True,
             )
             if fallback_resp.status_code == 200 or not _is_bunnycdn_block(
                 fallback_resp
@@ -680,6 +688,7 @@ async def http_post_async(
         response.status_code == 403
         and _is_bunnycdn_block(response)
         and not _is_waf_short_circuit(response)
+        and not _is_proxy_request(headers)
     ):
         from ..config import FALLBACK_USER_AGENTS
         from ..utils.retry_utils import reset_host_waf_block
@@ -692,7 +701,6 @@ async def http_post_async(
             headers_copy["user-agent"] = fallback_ua
             if "User-Agent" in headers_copy:
                 del headers_copy["User-Agent"]
-            reset_host_waf_block(url)
             fallback_resp = await make_http_request_with_retry_async(
                 "POST",
                 url,
@@ -702,6 +710,7 @@ async def http_post_async(
                 retry_config=r_config,
                 timeout_config=t_config,
                 debug=debug,
+                bypass_waf_circuit=True,
             )
             if fallback_resp.status_code == 200 or not _is_bunnycdn_block(
                 fallback_resp

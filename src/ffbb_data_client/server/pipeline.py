@@ -8,7 +8,7 @@ from typing import Any, TypeVar
 
 from fastapi import HTTPException, Response
 
-from ..exceptions import FFBBRateLimitError
+from ..exceptions import FFBBAuthenticationError, FFBBRateLimitError
 from ..utils.rate_limiter import get_directus_rate_limiter
 from .cache import (
     DEGRADED_CACHE_CONTROL,
@@ -109,6 +109,32 @@ class DataSourcePipeline:
             raise _rate_limit_error(
                 error_context, exc=exc, retry_after=retry_after
             ) from exc
+        except FFBBAuthenticationError as exc:
+            if is_real_client:
+                try:
+                    fallback = await meilisearch_fn()
+                except Exception:
+                    fallback = None
+                if fallback is not None:
+                    _apply_headers(cache_override=DEGRADED_CACHE_CONTROL)
+                    return fallback
+            is_bunnycdn = "bunnycdn" in str(exc).lower()
+            if exc.status_code == 403 and not is_bunnycdn and not_found_detail:
+                raise HTTPException(
+                    status_code=404,
+                    detail=not_found_detail,
+                    headers={"Cache-Control": NOT_FOUND_CACHE_CONTROL},
+                ) from exc
+            if is_bunnycdn:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Source FFBB temporairement indisponible (protection CDN).",
+                    headers={
+                        "Cache-Control": "no-store",
+                        "Retry-After": "30",
+                    },
+                ) from exc
+            raise _internal_error(error_context, exc) from exc
         except Exception as exc:
             if is_real_client:
                 try:
