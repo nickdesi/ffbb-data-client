@@ -35,7 +35,7 @@
 - résolution automatique des jetons publics ;
 - cache HTTP avec Hishel.
 
-Depuis la version `2.4.53`, les recherches principales utilisent Meilisearch en priorité par défaut en local (`FFBB_ENABLE_DIRECTUS=0`) afin d’éviter les réponses BunnyCDN WAF `403`. En production (`https://ffbb-api.desimone.fr`), Directus est activé via le relais lecture seule **Cloudflare Worker** (`workers/ffbb-directus-proxy/`, `FFBB_ENABLE_DIRECTUS=1` + `API_FFBB_BASE_URL` + `FFBB_DIRECTUS_PROXY_SECRET`) avec repli automatique sur Meilisearch.
+Depuis la version `2.4.53`, le mode local par défaut privilégie Meilisearch (`FFBB_ENABLE_DIRECTUS=0`) afin de limiter le nombre d’appels REST. En environnement serveur (`FFBB_ENABLE_DIRECTUS=1`), les données officielles Directus sont interrogées en priorité derrière un cache multi-niveaux, avec repli automatique sur Meilisearch.
 
 ## Installation
 
@@ -301,23 +301,23 @@ son cache court de 30 s et ne passe pas par le cache Cloudflare de l’API hébe
 Ce cache partagé est distinct du cache HTTP Hishel utilisé par le SDK pour
 ses appels aux sources de données.
 
-### Performances, Singleflight et Edge Cache (v2.5.2)
+### Performances, Singleflight et Edge Cache (v2.5.2+)
 
-En complément du cache CDN HTTP, le serveur FastAPI et le relais Cloudflare Worker
+En complément du cache CDN HTTP, le serveur FastAPI et sa couche de cache Edge
 combinent compression **GZip** (`minimum_size=1000`), revalidation **`ETag` / `304`**,
 déduplication **singleflight** (`AsyncSingleflightCache`, `_salle_inflight`, `_asset_inflight`)
-et **Edge Cache Cloudflare** par route :
+et **cache Edge** par route :
 
-| Scénario | Avant (`v2.5.1`) | Après (`v2.5.2` + Worker Edge Cache) | Gain observé / estimé |
+| Scénario | Avant (`v2.5.1`) | Après (`v2.5.2+` + Edge Cache) | Gain observé / estimé |
 | --- | --- | --- | --- |
 | **Gros payloads JSON** (ex. `/api/v1/search`) | Non compressé (~463 Ko, ~660 ms) | `GZipMiddleware` + cache chaud (~50 Ko, ~71 ms) | **-89 %** de bande passante et latence (mesuré) |
 | **Revalidation logos** (`/api/v1/assets/{uuid}`) | Téléchargement complet à chaque revalidation | `ETag` + `If-None-Match` → `304 Not Modified` | **-100 %** de payload sur revalidation |
-| **Requêtes répétées** (`/salle`, `/rencontre`, `/poule`, `/competition`, `/saisons`, `/lives`) | 1 appel Directus/Meilisearch par requête (~150–400 ms) | Hit RAM serveur (< 5 ms) ou Edge Cloudflare (~15–30 ms), 0 appel `api.ffbb.com` | **-85 % à -98 %** de latence et **-80 % à -95 %** d’appels amont |
+| **Requêtes répétées** (`/salle`, `/rencontre`, `/poule`, `/competition`, `/saisons`, `/lives`) | 1 appel amont par requête (~150–400 ms) | Hit RAM serveur (< 5 ms) ou Edge (~15–30 ms), 0 appel amont | **-85 % à -98 %** de latence et **-80 % à -95 %** d’appels amont |
 | **Pic concurrent** (N utilisateurs / matchs d’un même club) | N appels amont simultanés (ex. 50 lookups pour la même salle) | 1 seul appel amont mutualisé (`asyncio.shield`) | **-80 % à -98 %** de requêtes amont (facteur 1/N) |
 | **Enrichissement `get_club_matches`** (salle + logo adversaire) | Séquentiel (salle puis logo) | Parallèle (`asyncio.gather`) + singleflight salles | **-35 % à -50 %** à froid |
-| **`/api/v1/poule/{id}` en cooldown 429 Directus** | Blocage jusqu’au timeout de 6 000 ms | Fast-fail immédiat Meilisearch / archive (< 50 ms) | **-99 %** de latence en mode dégradé |
+| **`/api/v1/poule/{id}` sous limitation de débit (`429`)** | Blocage jusqu’au timeout de 6 000 ms | Fast-fail immédiat Meilisearch / archive (< 50 ms) | **-99 %** de latence en mode dégradé |
 | **`/health/ready`** (Directus + Meilisearch) | Sondes séquentielles | Sondes parallèles (`asyncio.gather`) | **-30 % à -50 %** |
-| **Robustesse** (sémaphore / WAF / `TokenManager`) | Risque de fuite de sémaphore sur annulation ou repli direct `api.ffbb.com` | Libération garantie, circuit WAF respecté, verrouillage proxy strict | Fiabilité accrue (zéro deadlock silencieux) |
+| **Robustesse** (sémaphore / disjoncteur / `TokenManager`) | Risque de fuite de sémaphore sur annulation | Libération garantie, disjoncteur respecté, gestion propre des jetons | Fiabilité accrue (zéro deadlock silencieux) |
 
 ## Configuration
 
@@ -325,12 +325,12 @@ Le SDK fonctionne sans fichier de configuration. Les variables suivantes permett
 
 | Variable | Valeur par défaut | Usage |
 | --- | --- | --- |
-| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus avec `1` (à utiliser avec le relais Cloudflare Worker ; `1` en production) |
+| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus avec `1` (`0` par défaut en local) |
 | `MEILISEARCH_BEARER_TOKEN` | résolution automatique | Jeton Meilisearch explicite |
 | `API_FFBB_APP_BEARER_TOKEN` | résolution automatique | Jeton Directus explicite |
-| `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL Directus ou relais Cloudflare Worker (`workers/ffbb-directus-proxy/`) |
-| `FFBB_DIRECTUS_PROXY_SECRET` | — | Secret partagé envoyé dans `X-FFBB-Proxy-Secret` vers `API_FFBB_BASE_URL` |
-| `FFBB_USER_AGENT` | `FFBB/2.4.1 (...)` | User-Agent HTTP (par défaut celui de l’application Android FFBB) |
+| `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL de base Directus (ou passerelle HTTP lecture seule personnalisée) |
+| `FFBB_DIRECTUS_PROXY_SECRET` | — | Secret partagé optionnel envoyé vers une passerelle HTTP personnalisée |
+| `FFBB_USER_AGENT` | défaut SDK | User-Agent HTTP personnalisable |
 | `HTTP_PROXY` | aucun | Proxy HTTP sortant |
 | `HTTPS_PROXY` | aucun | Proxy HTTPS sortant |
 
@@ -343,17 +343,17 @@ client = FFBBDataClient.create(
 )
 ```
 
-### Relais Directus via Cloudflare Worker (anti-blocage BunnyCDN)
+### Passerelle HTTP & Cache Edge (optionnel)
 
-Si votre IP résidentielle ou serveur reçoit un `HTTP 403` BunnyCDN sur `api.ffbb.com`, vous pouvez déployer le relais lecture seule fourni dans [`workers/ffbb-directus-proxy/`](workers/ffbb-directus-proxy/README.md) (plan gratuit Cloudflare Workers) et activer Directus proprement :
+Pour les déploiements à fort trafic souhaitant mutualiser les appels amont derrière un cache Edge lecture seule, le client supporte une URL de passerelle dédiée :
 
 ```bash
 export FFBB_ENABLE_DIRECTUS=1
-export API_FFBB_BASE_URL="https://ffbb-directus-proxy.<votre-compte>.workers.dev/"
+export API_FFBB_BASE_URL="https://<votre-passerelle-edge>/"
 export FFBB_DIRECTUS_PROXY_SECRET="<votre-secret-partage>"
 ```
 
-Le SDK envoie alors automatiquement l'en-tête `X-FFBB-Proxy-Secret` uniquement vers `API_FFBB_BASE_URL` (jamais vers d'autres hôtes), masque le secret dans les logs, et conserve Meilisearch en filet de repli automatique.
+Le secret éventuel est envoyé uniquement vers `API_FFBB_BASE_URL` et masqué dans les journaux, tout en conservant Meilisearch comme filet de repli automatique.
 
 ## Gestion des erreurs
 
@@ -383,7 +383,7 @@ Certaines méthodes de lecture peuvent retourner `None` lorsque la ressource est
 
 ## Architecture
 
-### Architecture de déploiement (Edge, API FastAPI, Worker & Résilience)
+### Architecture de déploiement (Cache Edge, API FastAPI & Résilience)
 
 ```mermaid
 flowchart TB
@@ -393,8 +393,7 @@ flowchart TB
         AUTO["Intégrations\n& Automatisations"]
     end
 
-    subgraph CF_API["CDN Edge & WAF (API Publique)"]
-        WAF_API["WAF Edge\n(filtrage bots & sondes)"]
+    subgraph CF_API["CDN Edge (API Publique)"]
         EDGE_CACHE["Cache Edge\ns-maxage=30s..24h · SWR · stale-if-error=86400"]
     end
 
@@ -403,39 +402,35 @@ flowchart TB
 
         subgraph APP["Conteneur FastAPI — ffbb-data-client (multi-workers Uvicorn)"]
             ROUTERS["Routers FastAPI\n/club · /poule · /competition · /rencontre\n/salle · /search · /lives · /assets (GET+HEAD)"]
-            SF_CACHE["AsyncSingleflightCache\n(LRU borné + asyncio.shield)\nIsolation mode Directus/Meilisearch"]
-            PIPELINE["DataSourcePipeline\n• Directus-first (FFBB_ENABLE_DIRECTUS=1)\n• Rate Limiter AIMD (429) & Fast-Fail\n• Disjoncteur WAF BunnyCDN (30s)\n• 403 Directus → 404 cachable | WAF → 503"]
+            SF_CACHE["AsyncSingleflightCache\n(LRU borné + asyncio.shield)\nIsolation des sources"]
+            PIPELINE["DataSourcePipeline\n• Directus-first (FFBB_ENABLE_DIRECTUS=1)\n• Rate Limiter AIMD (429) & Fast-Fail\n• Disjoncteur amont (30s)\n• Archives 403 → 404 cachable | Indispo → 503"]
             WATCHDOG["Watchdog Mémoire\npurge LRU + SQLite shrink_memory\n+ gc.collect + glibc malloc_trim(0)"]
             SQLITE[("Archive SQLite WAL\npoule_archive.db\ncache_size=-4000")]
-            LOGOS[("Logos WebP locaux\n2 754+ nationaux + overrides\nETag SHA-256 · 304")]
+            LOGOS[("Cache Logos WebP\nETag SHA-256 · 304")]
         end
     end
 
-    subgraph CF_WORKER["Relais Edge — Cloudflare Worker (Custom Domain)"]
-        WAF_PROXY["WAF Liste Blanche\nBloque tout trafic sans\nX-FFBB-Proxy-Secret (hors /health)"]
-        WORKER["Worker ffbb-directus-proxy\n• Vérification secret temps constant\n• caches.default (query params triés)\n• /items/configuration 60s · /items/ 180s\n• x-worker-cache-status: HIT | MISS"]
+    subgraph EDGE_GW["Passerelle Edge Lecture Seule (optionnelle)"]
+        GW["Passerelle HTTP + Cache Edge\n• Authentification par secret partagé\n• Normalisation des query params\n• Mutualisation des requêtes amont"]
     end
 
-    subgraph UPSTREAM["Sources Amont & Filets de Repli"]
-        DIRECTUS["Directus FFBB\napi.ffbb.com (BunnyCDN WAF)\nSource prioritaire"]
-        MEILI["Meilisearch FFBB\nmeilisearch-prod.ffbb.app\nRecherches & Repli dégradé"]
-        FALLBACK["SportsRegions / Score'n'co\nHistorique & secours"]
-        GH_REL["GitHub Release logos-national\nSync quotidienne par ETag"]
+    subgraph UPSTREAM["Sources de Données & Repli"]
+        DIRECTUS["API REST FFBB\nSource prioritaire"]
+        MEILI["Index Meilisearch FFBB\nRecherches & Repli dégradé"]
+        FALLBACK["Sources communautaires\nHistorique & secours"]
     end
 
-    WEB & SDK & AUTO -->|HTTPS| WAF_API --> EDGE_CACHE
+    WEB & SDK & AUTO -->|HTTPS| EDGE_CACHE
     EDGE_CACHE -->|MISS / EXPIRED| PROXY --> ROUTERS
     ROUTERS --> SF_CACHE --> PIPELINE
     ROUTERS --> LOGOS
     PIPELINE --> SQLITE
     WATCHDOG -.->|Surveille & purge| SF_CACHE & SQLITE
 
-    PIPELINE -->|"HTTPS + X-FFBB-Proxy-Secret"| WAF_PROXY --> WORKER
-    WORKER -->|"GET /items, /assets, /json\n(timeout 12s)"| DIRECTUS
+    PIPELINE -->|HTTPS| GW -->|"GET lecture seule\n(timeout 12s)"| DIRECTUS
 
     PIPELINE -->|"Recherches & fallback\n(DEGRADED_CACHE_CONTROL)"| MEILI
     PIPELINE -.->|Secours historique| FALLBACK
-    GH_REL -.->|"Sync fond 24h"| LOGOS
 ```
 
 ### Couches de cache, TTL et résilience
@@ -444,8 +439,8 @@ flowchart TB
 | --- | --- | --- |
 | **CDN Edge (API publique)** | Absorbe la majorité du trafic en lecture avant l'origine | `s-maxage`: `30s` (`/lives`), `600s`→`21600s` (match-aware), `21600s` (équipes/compétitions), `86400s` (salles/logos), `3600s` (`404`) + **`stale-if-error=86400`** |
 | **API FastAPI (`AsyncSingleflightCache`)** | Dédoublonne les rafales concurrentes (`asyncio.shield`) | Caches LRU bornés par endpoint ; **aucune mise en cache des replis dégradés** (`DEGRADED_CACHE_CONTROL`) |
-| **Relais Worker (`ffbb-directus-proxy`)** | Relais lecture seule vers Directus via IP Edge | Protégé par WAF liste blanche + `X-FFBB-Proxy-Secret` ; **`caches.default`** (query triées : `60s` `/items/configuration`, `180s` `/items/`, `600s` salles/saisons/compétitions, `86400s` assets) |
-| **Résilience `403` / `429` / RAM** | Zéro `500` sur archives, zéro tempête WAF, RSS maîtrisée | `403` Directus → fallback Meilisearch puis `404` cachable ; BunnyCDN WAF → disjoncteur `30s` + `503 Retry-After` ; watchdog `purge + shrink_memory + gc + malloc_trim(0)` |
+| **Passerelle Edge (optionnelle)** | Mutualise et met en cache les appels REST amont | Lecture seule authentifiée, query params normalisés (`60s` configuration, `180s` items, `600s` référentiels, `86400s` assets) |
+| **Résilience `403` / `429` / RAM** | Zéro `500` sur archives, respect des quotas, RSS maîtrisée | `403` archives → fallback Meilisearch puis `404` cachable ; indisponibilité amont → disjoncteur `30s` + `503 Retry-After` ; watchdog `purge + shrink_memory + gc + malloc_trim(0)` |
 
 ### Organisation du package Python
 
@@ -462,7 +457,7 @@ src/ffbb_data_client/
 
 Principes actuels :
 
-- Directus-first (via relais Cloudflare Worker) pour les entités officielles fraîches, avec Meilisearch pour la recherche plein texte et le repli automatique ;
+- Directus-first en mode serveur (avec cache Edge multi-niveaux) pour les entités officielles fraîches, et Meilisearch pour la recherche plein texte et le repli automatique ;
 - objets typés pour les résultats publics, avec dataclasses et Pydantic ;
 - interfaces synchrones et asynchrones en miroir ;
 - fallback défensif lorsque l’aval upstream est indisponible ;
