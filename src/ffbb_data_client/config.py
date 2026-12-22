@@ -81,8 +81,8 @@ def is_directus_url(url: str) -> bool:
 
 
 def is_directus_enabled() -> bool:
-    """Return True only when Directus REST calls are explicitly enabled."""
-    return os.getenv(ENV_ENABLE_DIRECTUS, "0").strip().lower() in (
+    """Return True unless Directus REST calls are explicitly disabled (default: enabled)."""
+    return os.getenv(ENV_ENABLE_DIRECTUS, "1").strip().lower() in (
         "1",
         "true",
         "yes",

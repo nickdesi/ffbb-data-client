@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
 from fastapi import APIRouter, Query, Response
 from fastapi import Path as PathParam
 
+from ...config import is_directus_enabled
 from ...models.query_fields_manager import QueryFieldsManager
 from ...utils.rate_limiter import get_directus_rate_limiter
 from ...utils.secure_logging import get_secure_logger
@@ -53,11 +53,7 @@ async def get_poule(
     ),
 ):
     """Retourne les détails complets, classements et rencontres d'une poule."""
-    directus_enabled = os.getenv("FFBB_ENABLE_DIRECTUS", "0").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+    directus_enabled = is_directus_enabled()
     client = get_client() if directus_enabled else None
 
     async def _load() -> tuple[Any, bool]:
@@ -138,11 +134,7 @@ async def get_poule_classement(
     ),
 ):
     """Retourne le classement officiel d'une poule avec victoires, défaites, points et goal-average."""
-    directus_enabled = os.getenv("FFBB_ENABLE_DIRECTUS", "0").lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+    directus_enabled = is_directus_enabled()
     client = get_client() if directus_enabled else None
 
     async def _load() -> tuple[dict[str, Any], bool]:

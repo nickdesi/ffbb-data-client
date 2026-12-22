@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
-import os
 import re
 from datetime import date, datetime
 from typing import Any
@@ -350,10 +349,10 @@ async def resolve_exact_salle_address_async(
         if salle_id:
             try:
                 s_id = getattr(salle_id, "id", None) or salle_id
+                from ...config import is_directus_enabled
+
                 is_real_client = type(client).__name__ == "FFBBDataClient"
-                directus_disabled = is_real_client and os.getenv(
-                    "FFBB_ENABLE_DIRECTUS", "0"
-                ).lower() not in ("1", "true", "yes")
+                directus_disabled = is_real_client and not is_directus_enabled()
                 in_cooldown = (
                     is_real_client
                     and not directus_disabled

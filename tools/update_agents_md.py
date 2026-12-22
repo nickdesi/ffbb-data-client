@@ -122,7 +122,7 @@ Le SDK expose également des méthodes de recherche optimisées avec facettes, g
   passent par le relais lecture seule **Cloudflare Worker** (`workers/ffbb-directus-proxy/`, authentifié via
   `X-FFBB-Proxy-Secret`) pour contourner le blocage BunnyCDN WAF des IP résidentielles, avec **Meilisearch FFBB**
   (`meilisearch-prod.ffbb.app`), l'**archive SQLite** (`poule_archive.db`) et **SportsRegions / Score'n'co**
-  conservés en filet de repli automatique (et comme mode par défaut `FFBB_ENABLE_DIRECTUS=0` en local/PyPI sans Worker).
+  conservés en filet de repli automatique (mode opt-out `FFBB_ENABLE_DIRECTUS=0` disponible pour forcer Meilisearch seul).
 - **Logos nationaux** : pack complet France (2 754+ logos WebP 256×256) synchronisé hors Git via `sync-national-logos.yml` (GitHub Release `logos-national`) et chargé en tâche de fond par `ETag` dans `/app/data/logos-national` ; overrides manuels (ex. SCABB) conservés dans `data/logos/` et servis prioritairement par `/api/v1/assets/{{uuid}}`.
 
 ## Variables d'environnement
@@ -130,7 +130,7 @@ Le SDK résout automatiquement les jetons de sécurité via les variables d'envi
 
 | Variable | Défaut | Usage |
 |----------|--------|-------|
-| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus (`1` en production via Cloudflare Worker ; `0` par défaut en local sans relais) |
+| `FFBB_ENABLE_DIRECTUS` | `1` | Active Directus en priorité par défaut (`0` pour forcer le mode Meilisearch uniquement) |
 | `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | Origine Directus ou URL du Cloudflare Worker (`https://ffbb-directus-proxy.<account>.workers.dev/`) |
 | `FFBB_DIRECTUS_PROXY_SECRET` | — | Secret partagé envoyé dans `X-FFBB-Proxy-Secret` vers `API_FFBB_BASE_URL` |
 | `MEILISEARCH_BEARER_TOKEN` | — | Jeton Bearer pour interroger Meilisearch (`meilisearch-prod.ffbb.app`) |

@@ -1,6 +1,16 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.4 (Latest Release)
+## Version 2.5.5 (Latest Release)
+
+### ⚡ Directus-First par défaut (#80), Zéro Alerte CodeQL & Worker Cache Optimisé
+- **Scores & engagements temps réel par défaut (`FFBB_ENABLE_DIRECTUS=1`, `#80`)** : le SDK et le serveur FastAPI activent désormais Directus en priorité par défaut (centralisé dans `is_directus_enabled()`), garantissant la fraîcheur des scores du week-end dès leur publication sur `competitions.ffbb.com` sans attendre la réindexation Meilisearch. Le repli automatique Meilisearch reste actif et `FFBB_ENABLE_DIRECTUS=0` permet toujours de forcer le mode Meilisearch seul.
+- **Zéro alerte CodeQL (0/0)** : suppression définitive des cycles d'imports serveur (`compat.py`, `trim_asset_cache` dans `routers/assets.py`), déclaration `__all__` dans `server/app.py` et résolution des `except` vides.
+- **Optimisation cache Edge (`worker.js`)** : normalisation des query params triés, TTL `60 s` sur `/items/configuration` et `180 s` sur `/items/`, sans double couche redondante.
+- **Documentation & site** : ajout d'un schéma architectural Mermaid complet dans `README.md` et alignement `Directus-First` sur `README.md`, `website/index.html` et `website/llms-full.txt`.
+
+---
+
+## Version 2.5.4
 
 ### 🚀 Zéro 500 sur archives Directus, Edge Cache Worker (`caches.default`), `stale-if-error` & Purge RAM
 - **Élimination des `500` sur `403` Directus & BunnyCDN WAF** : `DataSourcePipeline.resolve` tente le fallback Meilisearch puis convertit les `403` Directus (archives / champs restreints sur `rencontre`, `salle`, etc.) en `404` cachable (`s-maxage=3600`) et les blocages BunnyCDN WAF en `503` (`Retry-After: 30`, `no-store`).

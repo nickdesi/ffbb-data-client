@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 from fastapi import HTTPException, Response
 
+from ..config import is_directus_enabled
 from ..exceptions import FFBBAuthenticationError, FFBBRateLimitError
 from ..utils.rate_limiter import get_directus_rate_limiter
 from .cache import (
@@ -25,9 +25,7 @@ class DataSourcePipeline:
 
     @staticmethod
     def is_directus_disabled(client: Any) -> bool:
-        return type(client).__name__ == "FFBBDataClient" and os.getenv(
-            "FFBB_ENABLE_DIRECTUS", "0"
-        ).lower() not in ("1", "true", "yes")
+        return type(client).__name__ == "FFBBDataClient" and not is_directus_enabled()
 
     @staticmethod
     async def resolve(

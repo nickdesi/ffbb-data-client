@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.5] - 2026-12-22
+
+### Changed
+- **Directus activé par défaut (`FFBB_ENABLE_DIRECTUS=1`, #80)** : `is_directus_enabled()` (`config.py`) renvoie désormais `True` par défaut lorsque `FFBB_ENABLE_DIRECTUS` n'est pas définie, et les routers serveur (`pipeline.py`, `poules.py`, `ops.py`, `clubs.py`) délèguent tous à cette source de vérité unique. Les utilisateurs bénéficient immédiatement des scores et engagements officiels temps réel sans souffrir des retards de réindexation Meilisearch, tout en conservant le repli automatique Meilisearch et l'opt-out `FFBB_ENABLE_DIRECTUS=0`.
+
+### Fixed
+- **Zéro alerte CodeQL (`server/compat.py`, `server/app.py`, `server/cache.py`, `server/routers/*`)** : rupture complète des cycles d'imports (`app` ↔ `routers` et `cache` ↔ `routers/assets` ↔ `pipeline`), ajout de `__all__` dans `server/app.py` et nettoyage des `except` vides.
+- **Worker Edge Cache (`workers/ffbb-directus-proxy/worker.js`)** : mise en cache de `/items/configuration` pendant `60 s`, normalisation des paramètres de query triés (`buildNormalizedCacheKey`), TTL `/items/` à `180 s`, et suppression de la double couche `cf.cacheEverything`.
+
+### Docs
+- **Schéma d'architecture & alignement `Directus-First`** : ajout du diagramme Mermaid bout-en-bout dans `README.md` et mise à jour des badges/descriptions dans `README.md`, `website/index.html` et `website/llms-full.txt`.
+
 ## [2.5.4] - 2026-12-22
 
 ### Fixed

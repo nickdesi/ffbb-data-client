@@ -35,7 +35,7 @@
 - résolution automatique des jetons publics ;
 - cache HTTP avec Hishel.
 
-Depuis la version `2.4.53`, le mode local par défaut privilégie Meilisearch (`FFBB_ENABLE_DIRECTUS=0`) afin de limiter le nombre d’appels REST. En environnement serveur (`FFBB_ENABLE_DIRECTUS=1`), les données officielles Directus sont interrogées en priorité derrière un cache multi-niveaux, avec repli automatique sur Meilisearch.
+Depuis la version `2.5.5`, le SDK interroge **Directus en priorité par défaut (`FFBB_ENABLE_DIRECTUS=1`)** pour garantir la fraîcheur temps réel des scores et engagements (identique à `competitions.ffbb.com`), avec repli automatique sur Meilisearch en cas d'indisponibilité ou de limitation de débit. Il reste possible de forcer le mode Meilisearch seul via `FFBB_ENABLE_DIRECTUS=0`.
 
 ## Installation
 
@@ -325,7 +325,7 @@ Le SDK fonctionne sans fichier de configuration. Les variables suivantes permett
 
 | Variable | Valeur par défaut | Usage |
 | --- | --- | --- |
-| `FFBB_ENABLE_DIRECTUS` | `0` | Active les appels Directus avec `1` (`0` par défaut en local) |
+| `FFBB_ENABLE_DIRECTUS` | `1` | Active Directus en priorité par défaut (`0` pour forcer le mode Meilisearch uniquement) |
 | `MEILISEARCH_BEARER_TOKEN` | résolution automatique | Jeton Meilisearch explicite |
 | `API_FFBB_APP_BEARER_TOKEN` | résolution automatique | Jeton Directus explicite |
 | `API_FFBB_BASE_URL` | `https://api.ffbb.com/` | URL de base Directus (ou passerelle HTTP lecture seule personnalisée) |

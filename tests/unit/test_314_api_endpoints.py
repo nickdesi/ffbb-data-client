@@ -453,7 +453,7 @@ async def test_salle_from_meilisearch_indexes_partitions_and_caches():
 
 @pytest.mark.asyncio
 async def test_salle_and_lives_endpoints_meilisearch_first_no_directus(monkeypatch):
-    monkeypatch.delenv("FFBB_ENABLE_DIRECTUS", raising=False)
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "0")
     transport = ASGITransport(app=app)
 
     class FFBBDataClient:
@@ -832,6 +832,7 @@ async def test_public_endpoints_cache_control_s_maxage():
     mock_client.get_competition_async = AsyncMock(
         return_value={"id": "10", "nom": "NM2"}
     )
+    mock_client.get_poule_async = AsyncMock(return_value=fake_poule)
     with (
         patch("ffbb_data_client.api.get_client", return_value=mock_client),
         patch(

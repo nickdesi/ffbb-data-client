@@ -75,10 +75,10 @@ class Test020TokenManager(unittest.TestCase):
 
     @patch("ffbb_data_client.utils.token_manager.make_http_request_with_retry")
     def test_get_tokens_skips_directus_when_disabled(self, mock_http):
-        """When FFBB_ENABLE_DIRECTUS is unset or 0, get_tokens never calls Directus."""
+        """When FFBB_ENABLE_DIRECTUS=0, get_tokens never calls Directus."""
         os.environ.pop(ENV_API_TOKEN, None)
         os.environ.pop(ENV_MEILISEARCH_TOKEN, None)
-        os.environ.pop("FFBB_ENABLE_DIRECTUS", None)
+        os.environ["FFBB_ENABLE_DIRECTUS"] = "0"
 
         tokens = TokenManager.get_tokens()
 

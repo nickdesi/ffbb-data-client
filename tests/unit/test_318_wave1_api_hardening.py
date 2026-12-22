@@ -257,3 +257,18 @@ def test_lru_purge_expired_and_trim_runtime_caches():
     assert evicted >= 3
     assert len(_poule_detail_cache) == 3
     _poule_detail_cache.clear()
+
+
+def test_directus_enabled_by_default_and_opt_out(monkeypatch):
+    from ffbb_data_client.config import (
+        is_directus_enabled,
+        is_directus_explicitly_disabled,
+    )
+
+    monkeypatch.delenv("FFBB_ENABLE_DIRECTUS", raising=False)
+    assert is_directus_enabled() is True
+    assert is_directus_explicitly_disabled() is False
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "0")
+    assert is_directus_enabled() is False
+    assert is_directus_explicitly_disabled() is True

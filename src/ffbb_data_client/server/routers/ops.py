@@ -88,9 +88,11 @@ async def health_ready(response: Response):
     checks: dict[str, str] = {}
     is_ready = True
 
-    directus_disabled = type(client).__name__ == "FFBBDataClient" and os.getenv(
-        "FFBB_ENABLE_DIRECTUS", "0"
-    ).lower() in ("0", "false", "no")
+    from ...config import is_directus_enabled
+
+    directus_disabled = (
+        type(client).__name__ == "FFBBDataClient" and not is_directus_enabled()
+    )
 
     async def _check_directus() -> tuple[str, bool]:
         if directus_disabled:
