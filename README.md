@@ -19,6 +19,11 @@
 
 ---
 
+> [!IMPORTANT]
+> **Fin de l'API publique ouverte — Accès privé par clé API (`X-API-Key`)**
+> L'instance hébergée précédemment accessible publiquement est désormais **privée** : toute requête externe sans clé API valide (`X-API-Key` ou `Authorization: Bearer`) reçoit `HTTP 401/403`.
+> Pour utiliser les données FFBB en toute autonomie, utilisez directement le **SDK Python** (`pip install ffbb-data-client`) ou **auto-hébergez votre propre instance FastAPI** (`pip install "ffbb-data-client[server]"`) ainsi que votre propre passerelle Edge (voir [Configuration](#configuration)).
+
 ## Présentation
 
 `ffbb-data-client` fournit une interface Python unique pour rechercher et consulter les données FFBB :
