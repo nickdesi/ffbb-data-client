@@ -343,6 +343,14 @@ client = FFBBDataClient.create(
 )
 ```
 
+### Quel mode choisir selon votre environnement ?
+
+| Environnement | Configuration recommandée | Comportement |
+| --- | --- | --- |
+| **Poste local / serveur standard** | Défaut (`FFBB_ENABLE_DIRECTUS=1`) | Données officielles Directus temps réel + repli automatique Meilisearch |
+| **CI / GitHub Actions / Cloud (sans passerelle)** | `FFBB_ENABLE_DIRECTUS=0` ou appel direct à l'API REST hébergée (`https://ffbb-api.desimone.fr`) | Zéro log d'erreur amont (en mode `0`, dépend du délai de réindexation Meilisearch FFBB) |
+| **Production / CI autonome temps réel** | `FFBB_ENABLE_DIRECTUS=1` + `API_FFBB_BASE_URL` + `FFBB_DIRECTUS_PROXY_SECRET` (passerelle Edge lecture seule) | Scores temps réel, cache Edge mutualisé et autonomie complète |
+
 ### Passerelle HTTP & Cache Edge (optionnel)
 
 Pour les déploiements à fort trafic souhaitant mutualiser les appels amont derrière un cache Edge lecture seule, le client supporte une URL de passerelle dédiée :
