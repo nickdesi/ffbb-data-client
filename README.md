@@ -413,7 +413,7 @@ flowchart TB
 
     subgraph CF_WORKER["Relais Edge — Cloudflare Worker (Custom Domain)"]
         WAF_PROXY["WAF Liste Blanche\nBloque tout trafic sans\nX-FFBB-Proxy-Secret (hors /health)"]
-        WORKER["Worker ffbb-directus-proxy\n• Vérification secret temps constant\n• caches.default (clé sans Authorization)\n• /items/configuration exclu du cache\n• x-worker-cache-status: HIT | MISS"]
+        WORKER["Worker ffbb-directus-proxy\n• Vérification secret temps constant\n• caches.default (query params triés)\n• /items/configuration 60s · /items/ 180s\n• x-worker-cache-status: HIT | MISS"]
     end
 
     subgraph UPSTREAM["Sources Amont & Filets de Repli"]
@@ -444,7 +444,7 @@ flowchart TB
 | --- | --- | --- |
 | **CDN Edge (API publique)** | Absorbe la majorité du trafic en lecture avant l'origine | `s-maxage`: `30s` (`/lives`), `600s`→`21600s` (match-aware), `21600s` (équipes/compétitions), `86400s` (salles/logos), `3600s` (`404`) + **`stale-if-error=86400`** |
 | **API FastAPI (`AsyncSingleflightCache`)** | Dédoublonne les rafales concurrentes (`asyncio.shield`) | Caches LRU bornés par endpoint ; **aucune mise en cache des replis dégradés** (`DEGRADED_CACHE_CONTROL`) |
-| **Relais Worker (`ffbb-directus-proxy`)** | Relais lecture seule vers Directus via IP Edge | Protégé par WAF liste blanche + `X-FFBB-Proxy-Secret` ; **`caches.default`** (`60s` `/items/`, `600s` salles/saisons/compétitions, `86400s` assets, `0s` `/items/configuration`) |
+| **Relais Worker (`ffbb-directus-proxy`)** | Relais lecture seule vers Directus via IP Edge | Protégé par WAF liste blanche + `X-FFBB-Proxy-Secret` ; **`caches.default`** (query triées : `60s` `/items/configuration`, `180s` `/items/`, `600s` salles/saisons/compétitions, `86400s` assets) |
 | **Résilience `403` / `429` / RAM** | Zéro `500` sur archives, zéro tempête WAF, RSS maîtrisée | `403` Directus → fallback Meilisearch puis `404` cachable ; BunnyCDN WAF → disjoncteur `30s` + `503 Retry-After` ; watchdog `purge + shrink_memory + gc + malloc_trim(0)` |
 
 ### Organisation du package Python

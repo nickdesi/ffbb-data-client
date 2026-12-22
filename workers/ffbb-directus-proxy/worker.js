@@ -5,7 +5,7 @@ const UPSTREAM_TIMEOUT_MS = 12000;
 
 function edgeCacheTtlSeconds(pathname) {
   if (pathname.startsWith("/items/configuration")) {
-    return 0;
+    return 60;
   }
   if (pathname.startsWith("/assets/")) {
     return 86400;
@@ -21,17 +21,22 @@ function edgeCacheTtlSeconds(pathname) {
     return 600;
   }
   if (pathname.startsWith("/items/")) {
-    return 60;
+    return 180;
   }
   return 30;
 }
 
-function edgeCacheTtlByStatus(pathname) {
-  const ttl = edgeCacheTtlSeconds(pathname);
-  if (pathname.startsWith("/assets/")) {
-    return { "200-299": ttl, 404: 300, "400-599": 0 };
-  }
-  return { "200-299": ttl, "400-599": 0 };
+function buildNormalizedCacheKey(url) {
+  const params = new URLSearchParams(url.searchParams);
+  params.delete("_");
+  params.delete("t");
+  params.delete("cachebuster");
+  params.sort();
+  const qs = params.toString();
+  return new Request(
+    "https://ffbb-directus-cache.internal" + url.pathname + (qs ? "?" + qs : ""),
+    { method: "GET" }
+  );
 }
 
 function timingSafeEqual(a, b) {
@@ -84,10 +89,7 @@ export default {
     }
 
     const ttl = edgeCacheTtlSeconds(url.pathname);
-    const cacheKey = new Request(
-      "https://ffbb-directus-cache.internal" + url.pathname + url.search,
-      { method: "GET" }
-    );
+    const cacheKey = buildNormalizedCacheKey(url);
 
     if (request.method === "GET" && ttl > 0 && typeof caches !== "undefined") {
       const cached = await caches.default.match(cacheKey);
@@ -135,12 +137,6 @@ export default {
       redirect: "follow",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     };
-    if (request.method === "GET" && ttl > 0) {
-      fetchInit.cf = {
-        cacheEverything: true,
-        cacheTtlByStatus: edgeCacheTtlByStatus(url.pathname),
-      };
-    }
 
     let upstreamResp;
     try {
