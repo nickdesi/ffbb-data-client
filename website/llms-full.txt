@@ -1,7 +1,9 @@
 # FFBB Data Client (API FFBB Python SDK) - Guide Complet
 
 ## Description
-`ffbb-data-client` est la bibliothèque Python de référence pour interagir avec les données publiques et l'API de la Fédération Française de BasketBall (FFBB). Conçue pour remplacer les anciens paquets obsolètes (`ffbb-api-client`, `ffbb-api-client-v2`), elle propose une architecture moderne avec modèles Pydantic v2, exécution asynchrone, cache Edge/SQLite et architecture hybride Directus-First (via relais Cloudflare Worker) avec recherche et repli automatique Meilisearch.
+`ffbb-data-client` est la bibliothèque Python de référence pour interagir avec les données publiques et l'API de la Fédération Française de BasketBall (FFBB). Conçue pour remplacer les anciens paquets obsolètes (`ffbb-api-client`, `ffbb-api-client-v2`), elle propose une architecture moderne avec modèles Pydantic v2, exécution asynchrone, cache Edge/SQLite et architecture hybride Directus-First (avec passerelle Edge optionnelle) et recherche/repli automatique Meilisearch.
+
+> **Note d'accès** : aucune instance REST publique ouverte n'est fournie (`https://ffbb-api.desimone.fr/api/*` est une instance privée protégée par clé `X-API-Key`). Utilisez le SDK Python directement ou auto-hébergez votre propre serveur FastAPI (`pip install "ffbb-data-client[server]"`).
 
 ## Installation
 ```bash
@@ -11,7 +13,7 @@ pip install ffbb-data-client
 ## Architecture des Clients
 - `FFBBDataClient` : Façade universelle donnant accès à toutes les sous-fonctionnalités (Meilisearch + Directus API).
 - `MeilisearchClient` : Recherche plein texte haute performance sur les 9 index officiels FFBB.
-- `ApiFFBBAppClient` : Appels REST Directus officiels (`FFBB_ENABLE_DIRECTUS=1`, relayables via le Cloudflare Worker `workers/ffbb-directus-proxy/` avec `API_FFBB_BASE_URL` et `FFBB_DIRECTUS_PROXY_SECRET` pour contourner le WAF BunnyCDN 403).
+- `ApiFFBBAppClient` : Appels REST Directus officiels (`FFBB_ENABLE_DIRECTUS=1` par défaut, avec passerelle Edge lecture seule optionnelle via `API_FFBB_BASE_URL` et `FFBB_DIRECTUS_PROXY_SECRET`).
 
 ## Méthodes Clés
 - `multi_search(query: str)` / `multi_search_async(query: str)` : Recherche globale multi-index.

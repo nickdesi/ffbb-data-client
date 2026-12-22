@@ -116,7 +116,7 @@
           "@type": "WebAPI",
           "@id": "https://ffbb-api.desimone.fr/#webapi",
           "name": "API REST FFBB (FastAPI Directus + Meilisearch)",
-          "description": "API REST publique et gratuite pour consulter les clubs, poules, classements, matchs récents et scores en direct de la FFBB sans authentification.",
+          "description": "API REST FastAPI open-source et auto-hébergeable (accès privé par clé API sur cette instance hébergée) pour consulter les clubs, poules, classements, matchs récents et scores en direct de la FFBB.",
           "url": "https://ffbb-api.desimone.fr/",
           "documentation": "https://ffbb-api.desimone.fr/docs",
           "termsOfService": "https://github.com/nickdesi/ffbb-data-client/blob/master/LICENSE.txt",
@@ -130,6 +130,14 @@
           "@type": "FAQPage",
           "@id": "https://ffbb-api.desimone.fr/#faq",
           "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "L'API hébergée ffbb-api.desimone.fr est-elle publique et ouverte sans clé ?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Non. Cette instance hébergée est désormais privée et protégée par clé API (X-API-Key / HTTP 401-403 sans clé valide). Pour vos propres projets, installez directement le SDK Python (pip install ffbb-data-client) ou auto-hébergez votre propre instance FastAPI (pip install \"ffbb-data-client[server]\")."
+              }
+            },
             {
               "@type": "Question",
               "name": "Comment accéder à l'API FFBB en Python ?",
@@ -159,7 +167,7 @@
               "name": "Comment explorer les endpoints de l'API FFBB ?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Utilisez la documentation interactive Swagger sur /docs ou le SDK Python ffbb-data-client pour interroger clubs, poules, classements et matchs."
+                "text": "Consultez le contrat OpenAPI sur /docs, puis utilisez le SDK Python ffbb-data-client ou lancez votre propre instance locale avec uvicorn ffbb_data_client.api:app (les appels live sur cette instance hébergée nécessitent une clé X-API-Key)."
               }
             }
           ]
@@ -237,12 +245,15 @@
                     <p class="hero-lead">
                         Résultats, calendriers des matchs, classements complets, fiches de clubs et scores live : explorez et intégrez facilement l'API officielle de la FFBB dans vos sites, applications ou assistants IA avec le SDK Python de référence.
                     </p>
-                    <div class="hero-install-bar" style="display: flex; align-items: center; justify-content: space-between; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(255, 107, 0, 0.4); border-radius: 12px; padding: 0.65rem 1.1rem; margin-bottom: 1.5rem; max-width: 580px; box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
+                    <div class="hero-install-bar" style="display: flex; align-items: center; justify-content: space-between; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(255, 107, 0, 0.4); border-radius: 12px; padding: 0.65rem 1.1rem; margin-bottom: 1rem; max-width: 580px; box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
                         <div style="display: flex; align-items: center; gap: 0.65rem; font-family: 'JetBrains Mono', monospace; font-size: 0.95rem; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                             <span style="color: #ff6b00; font-weight: 700;">$</span>
                             <span>pip install <strong style="color: #34d399;">ffbb-data-client</strong></span>
                         </div>
                         <button class="copy-btn" onclick="copySnippet('pip install ffbb-data-client')" style="position: static; margin-left: 0.75rem; padding: 0.35rem 0.75rem; font-size: 0.8rem; background: rgba(255,107,0,0.15); border: 1px solid rgba(255,107,0,0.4); border-radius: 6px; color: #ff9838; cursor: pointer;">📋 Copier</button>
+                    </div>
+                    <div style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 12px; padding: 0.75rem 1rem; margin-bottom: 1.5rem; max-width: 580px; font-size: 0.88rem; color: #fde68a; line-height: 1.5;">
+                        🔒 <strong>Instance hébergée privée</strong> : les endpoints <code>/api/*</code> de ce domaine requièrent désormais une clé <code>X-API-Key</code> (HTTP 401/403 sans clé). Pour vos propres projets, utilisez le <strong>SDK Python</strong> ou <strong>auto-hébergez</strong> votre instance via <code>pip install "ffbb-data-client[server]"</code>.
                     </div>
                     <div class="hero-actions">
                         <a href="/docs" class="btn btn-primary btn-lg">⚡ Explorer l'API Swagger (/docs)</a>
@@ -509,10 +520,10 @@
         <section id="endpoints" style="padding: 3.5rem 0;">
             <div class="container">
                 <div class="section-head">
-                    <span class="chip chip-indigo">RÉFÉRENCE REST API (SSR)</span>
-                    <h2>Comment interroger l'API REST FFBB sans clé API ?</h2>
+                    <span class="chip chip-indigo">RÉFÉRENCE REST API (AUTO-HÉBERGEMENT)</span>
+                    <h2>Auto-héberger et interroger l'API REST FFBB (FastAPI)</h2>
                     <p style="max-width: 780px; margin: 0.75rem auto 0; color: #cbd5e1; line-height: 1.65;">
-                        L'API REST FastAPI intégrée au package expose des endpoints JSON prêts à l'emploi en moins de 400 ms (auto-hébergeable en 1 commande via <code>uvicorn</code>). En mode Directus-First (avec passerelle Edge optionnelle), elle fournit la saison complète, les classements et les horaires nationaux avec repli automatique sur Meilisearch FFBB.
+                        L'API REST FastAPI intégrée au package expose des endpoints JSON prêts à l'emploi en moins de 400 ms (auto-hébergeable en 1 commande via <code>uvicorn ffbb_data_client.api:app</code>, sans clé par défaut et privatisable via <code>FFBB_API_KEY</code>). <strong>Cette instance hébergée est désormais privée</strong> et nécessite un en-tête <code>X-API-Key</code>.
                     </p>
                 </div>
                 <div style="overflow-x: auto; background: rgba(15,23,42,0.75); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; margin-top: 1.75rem;">
@@ -667,11 +678,21 @@ asyncio.<span style="color: #d2a8ff;">run</span>(main())</code></pre>
                 <div class="faq-grid">
                     <div class="faq-box open" onclick="toggleFaqBox(this)">
                         <div class="faq-question-row">
+                            <span>L'API hébergée sur ce domaine est-elle encore publique sans clé ?</span>
+                            <span class="faq-plus">+</span>
+                        </div>
+                        <div class="faq-answer-row">
+                            <p><strong>Non.</strong> Cette instance hébergée est désormais <strong>privée</strong> : les appels externes sur <code>/api/*</code> sans clé <code>X-API-Key</code> (ou <code>Authorization: Bearer</code>) reçoivent <code>HTTP 401/403</code>. Pour vos projets, installez directement le SDK Python (<code>pip install ffbb-data-client</code>) ou auto-hébergez votre propre instance FastAPI (<code>pip install "ffbb-data-client[server]"</code>) et votre propre passerelle Edge.</p>
+                        </div>
+                    </div>
+
+                    <div class="faq-box" onclick="toggleFaqBox(this)">
+                        <div class="faq-question-row">
                             <span>Comment utiliser l'API FFBB en Python ?</span>
                             <span class="faq-plus">+</span>
                         </div>
                         <div class="faq-answer-row">
-                            <p>Il vous suffit d'installer le paquet via <code>pip install ffbb-data-client</code>. Vous pouvez alors instancier le client avec <code>FFBBDataClient.create()</code> sans aucune clé d'API requise pour interroger clubs, poules, classements et scores live.</p>
+                            <p>Il vous suffit d'installer le paquet via <code>pip install ffbb-data-client</code>. Vous pouvez alors instancier le client avec <code>FFBBDataClient.create()</code> directement dans votre application pour interroger clubs, poules, classements et scores live en toute autonomie.</p>
                         </div>
                     </div>
 
@@ -691,7 +712,7 @@ asyncio.<span style="color: #d2a8ff;">run</span>(main())</code></pre>
                             <span class="faq-plus">+</span>
                         </div>
                         <div class="faq-answer-row">
-                            <p>Oui, absolument ! C'est l'un des usages principaux : alimenter les pages résultats, classements et calendriers de votre club ou de votre comité en temps réel sans aucune saisie manuelle.</p>
+                            <p>Oui, absolument ! Installez le SDK Python ou auto-hébergez votre propre serveur FastAPI (avec <code>FFBB_API_KEY</code> optionnelle pour le sécuriser) afin d'alimenter les pages résultats, classements et calendriers de votre club en temps réel et en totale autonomie.</p>
                         </div>
                     </div>
             </div>

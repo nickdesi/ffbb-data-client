@@ -1,8 +1,11 @@
 # FFBB Data Client — API FFBB Python SDK
 > SDK Python moderne, typé et asynchrone pour explorer l'ensemble des données publiques de la Fédération Française de BasketBall (FFBB).
 
+## Accès & Auto-hébergement
+- **Instance hébergée privée** : l'API REST sur `https://ffbb-api.desimone.fr/api/*` est désormais privée (accès protégé par clé `X-API-Key`).
+- **Utilisation autonome** : installez le SDK Python (`pip install ffbb-data-client`) ou auto-hébergez votre propre instance FastAPI (`pip install "ffbb-data-client[server]"`).
+
 ## Documentation et Liens
-- Site officiel : https://ffbb-api.desimone.fr/
 - Dépôt GitHub : https://github.com/nickdesi/ffbb-data-client
 - Package PyPI : https://pypi.org/project/ffbb-data-client/
 
@@ -11,7 +14,7 @@
 - **Fiches Clubs & Organismes** : Coordonnées, équipes engagées, gymnases rattachés, couleurs officielles.
 - **Compétitions & Poules** : Calendriers, résultats de toutes les journées, classements officiels mis à jour, feuilles de match.
 - **Scores en Direct (Lives)** : Suivi en temps réel des matchs en cours du week-end sur tous les championnats (Nationale, Régionale, Départementale).
-- **Résilience & Production 2026** : Directus officiel via relais Cloudflare Worker (`workers/ffbb-directus-proxy/`) avec repli automatique Meilisearch (`meilisearch-prod.ffbb.app`), immunisé contre le WAF BunnyCDN 403.
+- **Résilience & Cache multi-niveaux** : Directus-First par défaut (`FFBB_ENABLE_DIRECTUS=1`) avec passerelle Edge lecture seule optionnelle et repli automatique sur Meilisearch (`meilisearch-prod.ffbb.app`).
 - **Observabilité** : Endpoint officiel Prometheus `/metrics` pour le monitoring de latence et santé.
 - **Asynchrone & Synchrone** : Support complet `async/await` avec `httpx`, cache intelligent `hishel` et validation stricte Pydantic v2.
 
