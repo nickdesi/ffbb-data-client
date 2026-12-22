@@ -1,6 +1,15 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.5 (Latest Release)
+## Version 2.5.6 (Latest Release)
+
+### 🔒 Authentification optionnelle `FFBB_API_KEY` & Auto-hébergement autonome
+- **Garde optionnelle `FFBB_API_KEY` sur le serveur FastAPI (`middleware.py`)** : désactivée par défaut pour que tout auto-hébergement local fonctionne sans configuration. Dès que `FFBB_API_KEY` est définie (une ou plusieurs clés séparées par des virgules), `/api/*` exige `X-API-Key` ou `Authorization: Bearer <clé>` (comparaison en temps constant), avec support de `FFBB_API_KEY_TRUSTED_ORIGINS` et `FFBB_API_KEY_ALLOW_ASSETS=1`.
+- **Clarté sur l'auto-hébergement (`README.md`, `website/index.html`)** : bandeau `[!IMPORTANT]` en haut du `README.md` précisant qu'il n'y a plus d'instance publique ouverte et guidant chaque utilisateur vers son propre déploiement autonome (SDK Python, serveur FastAPI et passerelle Edge optionnelle).
+- **Worker (`wrangler.toml`)** : désactivation de `workers.dev` (`workers_dev = false`) pour limiter l'exposition au seul domaine personnalisé.
+
+---
+
+## Version 2.5.5
 
 ### ⚡ Directus-First par défaut (#80), Zéro Alerte CodeQL & Worker Cache Optimisé
 - **Scores & engagements temps réel par défaut (`FFBB_ENABLE_DIRECTUS=1`, `#80`)** : le SDK et le serveur FastAPI activent désormais Directus en priorité par défaut (centralisé dans `is_directus_enabled()`), garantissant la fraîcheur des scores du week-end dès leur publication sur `competitions.ffbb.com` sans attendre la réindexation Meilisearch. Le repli automatique Meilisearch reste actif et `FFBB_ENABLE_DIRECTUS=0` permet toujours de forcer le mode Meilisearch seul.

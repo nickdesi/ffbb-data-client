@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.6] - 2026-12-22
+
+### Added
+- **Authentification optionnelle par clé API (`FFBB_API_KEY`, `middleware.py`)** : ajout d'un middleware `api_key_auth_middleware` désactivé par défaut (100 % rétrocompatible en auto-hébergement). Lorsqu'elle est configurée, toute requête `/api/*` exige `X-API-Key` ou `Authorization: Bearer <clé>` (comparaison temps constant `hmac.compare_digest`), avec support optionnel de `FFBB_API_KEY_TRUSTED_ORIGINS` (`Origin`/`Referer`) et `FFBB_API_KEY_ALLOW_ASSETS=1`.
+
+### Changed & Docs
+- **Auto-hébergement & privatisation (`README.md`, `website/index.html`)** : ajout d'un bandeau `[!IMPORTANT]` en tête de `README.md` indiquant la fin de l'instance publique ouverte, tableau de choix selon l'environnement et recentrage sur l'auto-hébergement autonome (`pip install "ffbb-data-client[server]"` + passerelle Edge).
+- **Worker (`workers/ffbb-directus-proxy/wrangler.toml`)** : désactivation du sous-domaine `workers.dev` (`workers_dev = false`) au profit du domaine personnalisé uniquement.
+
 ## [2.5.5] - 2026-12-22
 
 ### Changed
