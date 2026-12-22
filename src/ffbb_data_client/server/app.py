@@ -206,3 +206,13 @@ app.include_router(poules_router)
 app.include_router(rencontres_router)
 app.include_router(assets_router)
 register_static_routes(app)
+
+__all__ = [
+    "_client",
+    "_memory_watchdog_task",
+    "_resolve_watchdog_thresholds_mb",
+    "app",
+    "custom_openapi",
+    "get_client",
+    "lifespan",
+]
