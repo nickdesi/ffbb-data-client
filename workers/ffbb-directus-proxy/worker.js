@@ -3,24 +3,35 @@ const ALLOWED_PREFIXES = ["/items/", "/assets/", "/json/", "/server/"];
 const DEFAULT_UA = "FFBB/2.4.1 (Linux; U; Android 14; com.ffbb.ffbb; Build/2412)";
 const UPSTREAM_TIMEOUT_MS = 12000;
 
-function edgeCacheTtlByStatus(pathname) {
+function edgeCacheTtlSeconds(pathname) {
+  if (pathname.startsWith("/items/configuration")) {
+    return 0;
+  }
   if (pathname.startsWith("/assets/")) {
-    return { "200-299": 86400, 404: 300, "400-599": 0 };
+    return 86400;
   }
   if (pathname.startsWith("/json/lives")) {
-    return { "200-299": 15, "400-599": 0 };
+    return 15;
   }
   if (
     pathname.startsWith("/items/ffbbserver_salles") ||
     pathname.startsWith("/items/ffbbserver_saisons") ||
     pathname.startsWith("/items/ffbbserver_competitions")
   ) {
-    return { "200-299": 600, "400-599": 0 };
+    return 600;
   }
   if (pathname.startsWith("/items/")) {
-    return { "200-299": 60, "400-599": 0 };
+    return 60;
   }
-  return { "200-299": 30, "400-599": 0 };
+  return 30;
+}
+
+function edgeCacheTtlByStatus(pathname) {
+  const ttl = edgeCacheTtlSeconds(pathname);
+  if (pathname.startsWith("/assets/")) {
+    return { "200-299": ttl, 404: 300, "400-599": 0 };
+  }
+  return { "200-299": ttl, "400-599": 0 };
 }
 
 function timingSafeEqual(a, b) {
@@ -33,7 +44,7 @@ function timingSafeEqual(a, b) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/health") {
@@ -72,6 +83,26 @@ export default {
       });
     }
 
+    const ttl = edgeCacheTtlSeconds(url.pathname);
+    const cacheKey = new Request(
+      "https://ffbb-directus-cache.internal" + url.pathname + url.search,
+      { method: "GET" }
+    );
+
+    if (request.method === "GET" && ttl > 0 && typeof caches !== "undefined") {
+      const cached = await caches.default.match(cacheKey);
+      if (cached) {
+        const hitHeaders = new Headers(cached.headers);
+        hitHeaders.set("x-proxy-by", "ffbb-directus-worker");
+        hitHeaders.set("x-worker-cache-status", "HIT");
+        return new Response(cached.body, {
+          status: cached.status,
+          statusText: cached.statusText,
+          headers: hitHeaders,
+        });
+      }
+    }
+
     const upstreamUrl = UPSTREAM_ORIGIN + url.pathname + url.search;
     const upstreamHeaders = new Headers();
     upstreamHeaders.set(
@@ -104,7 +135,7 @@ export default {
       redirect: "follow",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     };
-    if (request.method === "GET") {
+    if (request.method === "GET" && ttl > 0) {
       fetchInit.cf = {
         cacheEverything: true,
         cacheTtlByStatus: edgeCacheTtlByStatus(url.pathname),
@@ -148,9 +179,46 @@ export default {
     }
     respHeaders.set("x-proxy-by", "ffbb-directus-worker");
     respHeaders.set("x-upstream-status", String(upstreamResp.status));
+
+    const effectiveCacheTtl =
+      upstreamResp.status >= 200 && upstreamResp.status < 300
+        ? ttl
+        : upstreamResp.status === 404 && url.pathname.startsWith("/assets/")
+          ? 300
+          : 0;
+
+    if (
+      request.method === "GET" &&
+      effectiveCacheTtl > 0 &&
+      typeof caches !== "undefined"
+    ) {
+      respHeaders.set("x-worker-cache-status", "MISS");
+      const clientResp = new Response(upstreamResp.body, {
+        status: upstreamResp.status,
+        statusText: upstreamResp.statusText,
+        headers: respHeaders,
+      });
+      const cacheClone = clientResp.clone();
+      const cacheHeaders = new Headers(cacheClone.headers);
+      cacheHeaders.set("cache-control", `public, max-age=${effectiveCacheTtl}`);
+      cacheHeaders.delete("set-cookie");
+      cacheHeaders.delete("vary");
+      const cacheEntry = new Response(cacheClone.body, {
+        status: cacheClone.status,
+        statusText: cacheClone.statusText,
+        headers: cacheHeaders,
+      });
+      if (ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(caches.default.put(cacheKey, cacheEntry));
+      } else {
+        await caches.default.put(cacheKey, cacheEntry);
+      }
+      return clientResp;
+    }
+
     respHeaders.set(
       "x-worker-cache-status",
-      upstreamResp.headers.get("cf-cache-status") || "NONE"
+      upstreamResp.headers.get("cf-cache-status") || "BYPASS"
     );
 
     return new Response(upstreamResp.body, {

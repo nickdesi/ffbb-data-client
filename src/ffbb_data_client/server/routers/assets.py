@@ -254,7 +254,10 @@ async def get_asset(
     def _build_asset_headers(payload: bytes, mt: str) -> tuple[str, dict[str, str]]:
         etag_val = f'"{clean_id}-{hashlib.sha256(payload).hexdigest()[:12]}"'
         headers = {
-            "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+            "Cache-Control": (
+                "public, max-age=86400, stale-while-revalidate=604800, "
+                "stale-if-error=604800"
+            ),
             "Access-Control-Allow-Origin": "*",
             "ETag": etag_val,
         }

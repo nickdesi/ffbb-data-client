@@ -315,7 +315,10 @@ async def get_saisons(response: Response):
             directus_fn=client.get_saisons_async,
             not_found_detail=None,
             error_context="Erreur interne lors de la récupération des saisons",
-            cache_control="public, max-age=86400, stale-while-revalidate=3600",
+            cache_control=(
+                "public, max-age=86400, stale-while-revalidate=3600, "
+                "stale-if-error=86400"
+            ),
             data_source_header="local-fallback",
             response=hdr_capture,
             raise_on_empty_meilisearch=False,
@@ -359,7 +362,9 @@ async def get_lives(response: Response):
             directus_fn=client.get_lives_async,
             not_found_detail=None,
             error_context="Erreur interne lors de la récupération des lives",
-            cache_control="public, max-age=30, stale-while-revalidate=15",
+            cache_control=(
+                "public, max-age=30, stale-while-revalidate=15, stale-if-error=300"
+            ),
             data_source_header="meilisearch-lives",
             response=hdr_capture,
             raise_on_empty_meilisearch=False,

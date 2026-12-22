@@ -233,3 +233,27 @@ async def test_pipeline_directus_403_returns_cacheable_404_and_bunnycdn_returns_
         "Cache-Control": "no-store",
         "Retry-After": "30",
     }
+
+
+def test_lru_purge_expired_and_trim_runtime_caches():
+    from ffbb_data_client.server.cache import (
+        LRUCache,
+        _poule_detail_cache,
+        trim_runtime_caches,
+    )
+
+    c = LRUCache(maxsize=10, default_ttl=0.02)
+    c.set("a", 1)
+    c.set("b", 2, ttl=60.0)
+    time.sleep(0.03)
+    assert c.purge_expired() == 1
+    assert len(c) == 1
+    assert c.get("b") == 2
+
+    _poule_detail_cache.clear()
+    for i in range(6):
+        _poule_detail_cache._lru.set(f"k{i}", {"id": i}, ttl=60.0)
+    evicted = trim_runtime_caches(aggressive=True)
+    assert evicted >= 3
+    assert len(_poule_detail_cache) == 3
+    _poule_detail_cache.clear()

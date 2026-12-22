@@ -28,7 +28,8 @@ _MATCH_START_HOURS = {4: 19, 5: 8, 6: 8}
 _QUIET_MAX_S_MAXAGE = 6 * 3600
 _QUIET_MIN_S_MAXAGE = 60
 STATIC_ENTITY_CACHE_CONTROL = (
-    "public, max-age=3600, s-maxage=21600, stale-while-revalidate=3600"
+    "public, max-age=3600, s-maxage=21600, stale-while-revalidate=3600, "
+    "stale-if-error=86400"
 )
 TEAMS_CACHE_CONTROL = STATIC_ENTITY_CACHE_CONTROL
 DEGRADED_CACHE_CONTROL = "public, max-age=60, s-maxage=300"
@@ -57,7 +58,7 @@ def match_aware_cache_control(
     if start_hour is not None and now.hour >= start_hour:
         return (
             f"public, max-age={live_max_age}, s-maxage={live_s_maxage}, "
-            "stale-while-revalidate=60"
+            "stale-while-revalidate=60, stale-if-error=86400"
         )
     next_start = _next_match_window_start(now)
     until_window = int(
@@ -71,6 +72,7 @@ def match_aware_cache_control(
     header = f"public, max-age={max_age}, s-maxage={s_maxage}"
     if swr > 0:
         header += f", stale-while-revalidate={swr}"
+    header += ", stale-if-error=86400"
     return header
 
 
@@ -175,6 +177,27 @@ class LRUCache:
         with self._lock:
             return len(self._cache)
 
+    def purge_expired(self) -> int:
+        now = time.monotonic()
+        with self._lock:
+            expired = [
+                k
+                for k, (_, expiry) in self._cache.items()
+                if expiry is not None and now > expiry
+            ]
+            for k in expired:
+                del self._cache[k]
+            return len(expired)
+
+    def trim_to_fraction(self, keep_fraction: float = 0.5) -> int:
+        with self._lock:
+            target = max(0, int(len(self._cache) * keep_fraction))
+            evicted = 0
+            while len(self._cache) > target:
+                self._cache.popitem(last=False)
+                evicted += 1
+            return evicted
+
 
 class AsyncSingleflightCache:
     """Bounded TTL LRU cache with per-loop singleflight coalescing and shield isolation."""
@@ -189,6 +212,12 @@ class AsyncSingleflightCache:
     def clear(self) -> None:
         with self._lru._lock:
             self._lru._cache.clear()
+
+    def purge_expired(self) -> int:
+        return self._lru.purge_expired()
+
+    def trim_to_fraction(self, keep_fraction: float = 0.5) -> int:
+        return self._lru.trim_to_fraction(keep_fraction)
 
     async def get_or_load(
         self,
@@ -242,6 +271,62 @@ _competition_detail_cache = AsyncSingleflightCache(maxsize=256, default_ttl=1800
 _club_teams_cache = AsyncSingleflightCache(maxsize=256, default_ttl=600.0)
 _saisons_cache = AsyncSingleflightCache(maxsize=8, default_ttl=3600.0)
 _lives_cache = AsyncSingleflightCache(maxsize=4, default_ttl=15.0)
+
+
+def trim_runtime_caches(aggressive: bool = False) -> int:
+    """Purge expired entries from server caches; optionally halve heavy caches."""
+    evicted = 0
+    for cache in (
+        _org_cache,
+        _logo_cache,
+        _salle_cache,
+        _salle_detail_cache,
+        _rencontre_detail_cache,
+        _poule_detail_cache,
+        _poule_classement_cache,
+        _competition_detail_cache,
+        _club_teams_cache,
+        _saisons_cache,
+        _lives_cache,
+    ):
+        evicted += cache.purge_expired()
+
+    if aggressive:
+        for heavy in (
+            _poule_detail_cache,
+            _poule_classement_cache,
+            _competition_detail_cache,
+            _rencontre_detail_cache,
+            _club_teams_cache,
+        ):
+            evicted += heavy.trim_to_fraction(0.5)
+
+    try:
+        from .routers import assets as _assets_router
+
+        now = time.monotonic()
+        with _assets_router._asset_cache_lock:
+            expired_assets = [
+                k
+                for k, (exp, _) in _assets_router._asset_cache_meta.items()
+                if now > exp
+            ]
+            for k in expired_assets:
+                _assets_router._asset_bytes_cache.pop(k, None)
+                _assets_router._asset_cache_meta.pop(k, None)
+            evicted += len(expired_assets)
+            if aggressive:
+                target = len(_assets_router._asset_bytes_cache) // 2
+                while len(_assets_router._asset_bytes_cache) > target:
+                    evicted_key, _ = _assets_router._asset_bytes_cache.popitem(
+                        last=False
+                    )
+                    _assets_router._asset_cache_meta.pop(evicted_key, None)
+                    evicted += 1
+    except Exception:
+        pass
+
+    return evicted
 
 
 def get_singleflight_cache_sizes() -> dict[str, int]:

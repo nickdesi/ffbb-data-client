@@ -15,7 +15,10 @@ from ..compat import api_attr
 
 router = APIRouter()
 
-_SEARCH_CACHE_CONTROL = "public, max-age=300, s-maxage=3600, stale-while-revalidate=300"
+_SEARCH_CACHE_CONTROL = (
+    "public, max-age=300, s-maxage=3600, stale-while-revalidate=300, "
+    "stale-if-error=86400"
+)
 _SEARCH_DEFAULT_LIMIT = 200
 _SEARCH_MAX_CONCURRENCY = 8
 _search_cache = LRUCache(maxsize=256, default_ttl=600.0)

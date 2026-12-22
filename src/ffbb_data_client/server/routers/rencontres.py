@@ -111,7 +111,10 @@ async def get_salle_detail(
             directus_fn=lambda: client.get_salle_async(salle_id),
             not_found_detail=f"Salle {salle_id} introuvable.",
             error_context="Erreur interne lors de la récupération de la salle",
-            cache_control="public, max-age=86400, stale-while-revalidate=3600",
+            cache_control=(
+                "public, max-age=86400, stale-while-revalidate=3600, "
+                "stale-if-error=86400"
+            ),
             response=hdr_capture,
         )
         return data, {

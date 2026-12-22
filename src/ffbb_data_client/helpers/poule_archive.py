@@ -61,6 +61,8 @@ def _get_connection() -> sqlite3.Connection | None:
         conn = sqlite3.connect(str(path_obj), timeout=5.0, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA cache_size=-4000;")
+        conn.execute("PRAGMA mmap_size=0;")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS poule_rencontres (
                 poule_id TEXT NOT NULL,
@@ -350,3 +352,14 @@ def load_archived_rencontre_by_id(rencontre_id: str) -> dict[str, Any] | None:
         except Exception:
             continue
     return None
+
+
+def shrink_archive_memory() -> None:
+    """Release cached SQLite pages back to the allocator under memory pressure."""
+    with _LOCK:
+        if _CONN is None:
+            return
+        try:
+            _CONN.execute("PRAGMA shrink_memory;")
+        except Exception:
+            logger.debug("PRAGMA shrink_memory failed.", exc_info=True)

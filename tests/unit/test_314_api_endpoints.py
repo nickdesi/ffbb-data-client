@@ -935,39 +935,48 @@ async def test_not_found_pipeline_sets_negative_cache_control():
         # Samedi 15h : créneau de match → cache court.
         (
             datetime(2026, 12, 12, 15, 0),
-            "public, max-age=180, s-maxage=600, stale-while-revalidate=60",
+            "public, max-age=180, s-maxage=600, stale-while-revalidate=60, stale-if-error=86400",
         ),
         # Dimanche 23h45 : saisie des scores après 23h30 → encore court.
         (
             datetime(2026, 12, 13, 23, 45),
-            "public, max-age=180, s-maxage=600, stale-while-revalidate=60",
+            "public, max-age=180, s-maxage=600, stale-while-revalidate=60, stale-if-error=86400",
         ),
         # Mardi 10h : plafond 6h + swr 600.
         (
             datetime(2026, 12, 8, 10, 0),
-            "public, max-age=900, s-maxage=21600, stale-while-revalidate=600",
+            "public, max-age=900, s-maxage=21600, stale-while-revalidate=600, stale-if-error=86400",
         ),
         # Vendredi 10h : hors créneau (ouverture à 19h) → plafond 6h + swr 600.
         (
             datetime(2026, 12, 11, 10, 0),
-            "public, max-age=900, s-maxage=21600, stale-while-revalidate=600",
+            "public, max-age=900, s-maxage=21600, stale-while-revalidate=600, stale-if-error=86400",
         ),
         # Vendredi 12h55 : plafond 6h (18h55), swr borné à 300 s pour ne pas dépasser 19h.
         (
             datetime(2026, 12, 11, 12, 55),
-            "public, max-age=900, s-maxage=21600, stale-while-revalidate=300",
+            "public, max-age=900, s-maxage=21600, stale-while-revalidate=300, stale-if-error=86400",
         ),
         # Vendredi 16h : expire pile à l'ouverture de 19h, sans swr.
-        (datetime(2026, 12, 11, 16, 0), "public, max-age=900, s-maxage=10800"),
+        (
+            datetime(2026, 12, 11, 16, 0),
+            "public, max-age=900, s-maxage=10800, stale-if-error=86400",
+        ),
         # Vendredi 19h : ouverture du créneau.
         (
             datetime(2026, 12, 11, 19, 0),
-            "public, max-age=180, s-maxage=600, stale-while-revalidate=60",
+            "public, max-age=180, s-maxage=600, stale-while-revalidate=60, stale-if-error=86400",
         ),
         # Samedi 07h59:30 : plancher 60 s, sans swr.
-        (datetime(2026, 12, 12, 7, 59, 30), "public, max-age=60, s-maxage=60"),
+        (
+            datetime(2026, 12, 12, 7, 59, 30),
+            "public, max-age=60, s-maxage=60, stale-if-error=86400",
+        ),
         # Changement d'heure été (29/03/2026 01:30 CET → 08:00 CEST = 5h30 = 19800 s réelles).
-        (datetime(2026, 3, 29, 1, 30), "public, max-age=900, s-maxage=19800"),
+        (
+            datetime(2026, 3, 29, 1, 30),
+            "public, max-age=900, s-maxage=19800, stale-if-error=86400",
+        ),
     ],
 )
 def test_match_aware_cache_control_follows_match_window(now, expected):

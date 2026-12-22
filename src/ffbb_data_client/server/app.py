@@ -53,19 +53,43 @@ def _resolve_watchdog_thresholds_mb() -> tuple[float, float]:
     return gc_rss, max_rss
 
 
+def _malloc_trim() -> None:
+    """Return freed heap pages to the OS on glibc/Linux (no-op on macOS/musl)."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6")
+        libc.malloc_trim(0)
+    except Exception:
+        pass
+
+
 async def _memory_watchdog_task() -> None:
     """Watchdog périodique pour prévenir toute fuite mémoire et recycler le worker si nécessaire."""
+    from ..helpers.poule_archive import shrink_archive_memory
+    from .cache import trim_runtime_caches
+
     gc_mb, max_rss_mb = _resolve_watchdog_thresholds_mb()
     while True:
         await asyncio.sleep(60)
         try:
             rss_mb = _get_process_rss_mb()
             if rss_mb > gc_mb:
+                evicted = trim_runtime_caches(aggressive=False)
+                shrink_archive_memory()
                 gc.collect()
+                _malloc_trim()
                 new_rss_mb = _get_process_rss_mb()
+                if new_rss_mb > max_rss_mb:
+                    evicted += trim_runtime_caches(aggressive=True)
+                    shrink_archive_memory()
+                    gc.collect()
+                    _malloc_trim()
+                    new_rss_mb = _get_process_rss_mb()
                 logger.info(
-                    "Watchdog mémoire : RSS était de %.1f Mo, après gc.collect(): %.1f Mo",
+                    "Watchdog mémoire : RSS était de %.1f Mo, après purge(%d)+gc+trim: %.1f Mo",
                     rss_mb,
+                    evicted,
                     new_rss_mb,
                 )
                 if new_rss_mb > max_rss_mb:
