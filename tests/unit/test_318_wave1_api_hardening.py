@@ -319,3 +319,80 @@ async def test_optional_api_key_middleware(monkeypatch):
                 headers={"Origin": "https://allowed.example.com"},
             )
             assert r_ok_origin.status_code == 200
+
+            r_ok_referer = await ac.get(
+                "/api/v1/saisons",
+                headers={"Referer": "https://allowed.example.com/page"},
+            )
+            assert r_ok_referer.status_code == 200
+
+            r_bad_referer = await ac.get(
+                "/api/v1/saisons",
+                headers={"Referer": "https://evil.example.com/page"},
+            )
+            assert r_bad_referer.status_code == 401
+
+        # Assets autorisés par défaut même sans clé, bloqués si FFBB_API_KEY_ALLOW_ASSETS=0
+        monkeypatch.setenv("FFBB_API_KEY_ALLOW_ASSETS", "0")
+        r_asset_blocked = await ac.get(
+            "/api/v1/assets/2784a7b8-1c06-4334-aa6e-16a371475971"
+        )
+        assert r_asset_blocked.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_trim_asset_cache_custom_openapi_and_aclose_client():
+    import importlib
+
+    server_app = importlib.import_module("ffbb_data_client.server.app")
+    from ffbb_data_client.server import compat
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    # custom_openapi exposes ApiKeyAuth & BearerAuth security schemes
+    server_app.app.openapi_schema = None
+    spec = server_app.custom_openapi()
+    schemes = spec["components"]["securitySchemes"]
+    assert "ApiKeyAuth" in schemes
+    assert "BearerAuth" in schemes
+
+    # trim_asset_cache purges expired entries then halves remaining entries when aggressive
+    with assets_router._asset_cache_lock:
+        assets_router._asset_bytes_cache.clear()
+        assets_router._asset_cache_meta.clear()
+        now = time.monotonic()
+        assets_router._asset_bytes_cache["expired"] = (b"x", "image/png")
+        assets_router._asset_cache_meta["expired"] = (now - 10.0, None)
+        for i in range(4):
+            k = f"fresh-{i}"
+            assets_router._asset_bytes_cache[k] = (b"y", "image/png")
+            assets_router._asset_cache_meta[k] = (now + 60.0, None)
+
+    assert assets_router.trim_asset_cache(aggressive=False) == 1
+    assert len(assets_router._asset_bytes_cache) == 4
+    assert assets_router.trim_asset_cache(aggressive=True) == 2
+    assert len(assets_router._asset_bytes_cache) == 2
+    with assets_router._asset_cache_lock:
+        assets_router._asset_bytes_cache.clear()
+        assets_router._asset_cache_meta.clear()
+
+    # compat.aclose_client closes and resets singleton cleanly
+    fake_client = MagicMock()
+    fake_client.aclose = AsyncMock()
+    compat._client = fake_client
+    await compat.aclose_client()
+    fake_client.aclose.assert_awaited_once()
+    assert compat._client is None
+
+    # _memory_watchdog_task triggers purge + shrink + trim + SIGTERM when RSS stays above limit
+    with (
+        patch.object(server_app.asyncio, "sleep", AsyncMock(return_value=None)),
+        patch.object(
+            server_app, "_resolve_watchdog_thresholds_mb", return_value=(100.0, 200.0)
+        ),
+        patch.object(
+            server_app, "_get_process_rss_mb", side_effect=[250.0, 240.0, 230.0]
+        ),
+        patch.object(server_app.os, "kill") as mock_kill,
+    ):
+        await server_app._memory_watchdog_task()
+        mock_kill.assert_called_once()
