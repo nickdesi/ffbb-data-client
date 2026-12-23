@@ -17,11 +17,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check live REST endpoints
+        env:
+          FFBB_API_KEY: ${{ secrets.FFBB_API_KEY }}
         run: |
           set -euo pipefail
+          AUTH_ARGS=()
+          if [ -n "${FFBB_API_KEY:-}" ]; then
+            AUTH_ARGS=(-H "X-API-Key: ${FFBB_API_KEY}")
+          fi
           for path in "/health/ready" "/api/v1/poule/200000003062694" "/api/v1/club/9326/matches?limit=5" "/api/v1/club/9282/teams"; do
             url="https://ffbb-api.desimone.fr${path}"
             echo "Checking ${url}..."
-            curl --fail --silent --show-error --retry 3 --retry-delay 2 --max-time 15 "${url}" > /dev/null
+            curl --fail --silent --show-error --retry 3 --retry-delay 2 --max-time 15 "${AUTH_ARGS[@]}" "${url}" > /dev/null
             echo "OK: ${path}"
           done
