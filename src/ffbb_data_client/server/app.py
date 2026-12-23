@@ -155,11 +155,16 @@ TAGS_METADATA = [
 app = FastAPI(
     title="FFBB Data Client API",
     description="""
-API REST Publique Officieuse (Open Source) pour l'écosystème du Basketball Français (**FFBB**).
+API REST FastAPI Open Source (auto-hébergeable) pour l'écosystème du Basketball Français (**FFBB**).
 
 Propulsée par **ffbb-data-client**, cette interface unifie l'accès aux données officielles de la **Fédération Française de Basketball** (clubs, calendriers, résultats, classements, scores en direct et recherche avancée).
+
+### 🔒 Authentification & Accès
+
+- **Instance hébergée (`ffbb-api.desimone.fr`)** : l'accès aux routes `/api/*` est **privé** et protégé par clé API (`X-API-Key` ou `Authorization: Bearer <clé>`). Tout appel externe sans clé valide reçoit `HTTP 401/403`.
+- **Auto-hébergement autonome** : installez le package (`pip install "ffbb-data-client[server]"`) et lancez votre propre instance (`uvicorn ffbb_data_client.api:app`). Elle démarre sans clé par défaut et peut être privatisée via la variable d'environnement `FFBB_API_KEY`.
     """,
-    version="2.0.0",
+    version="2.5.6",
     openapi_tags=TAGS_METADATA,
     docs_url=None,
     redoc_url=None,
@@ -169,8 +174,8 @@ Propulsée par **ffbb-data-client**, cette interface unifie l'accès aux donnée
         "url": "https://github.com/nickdesi/ffbb-data-client",
     },
     license_info={
-        "name": "MIT License",
-        "url": "https://opensource.org/licenses/MIT",
+        "name": "Apache-2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
     },
 )
 
@@ -188,10 +193,25 @@ def custom_openapi() -> dict[str, Any]:
     openapi_schema["servers"] = [
         {
             "url": "https://ffbb-api.desimone.fr",
-            "description": "Serveur de Production (Temps Réel & Haute Disponibilité)",
+            "description": "Instance Privée (clé X-API-Key requise)",
         },
-        {"url": "/", "description": "Serveur Local / Développement"},
+        {"url": "/", "description": "Instance Locale / Auto-hébergée"},
     ]
+    components = openapi_schema.setdefault("components", {})
+    components["securitySchemes"] = {
+        "ApiKeyAuth": {
+            "type": "apiKey",
+            "in": "header",
+            "name": "X-API-Key",
+            "description": "Clé API privée transmise dans l'en-tête X-API-Key.",
+        },
+        "BearerAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "Clé API privée transmise en Bearer token (Authorization: Bearer <clé>).",
+        },
+    }
+    openapi_schema["security"] = [{"ApiKeyAuth": []}, {"BearerAuth": []}]
     app.openapi_schema = openapi_schema
     return app.openapi_schema
 
