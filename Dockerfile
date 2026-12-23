@@ -37,8 +37,12 @@ RUN pip uninstall -y setuptools wheel pip && \
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8000
 ENV HOST=0.0.0.0
-ENV FFBB_ENABLE_DIRECTUS="0"
+ENV FFBB_ENABLE_DIRECTUS="1"
 ENV REQUIRE_EGRESS_PROXY="0"
+
+LABEL org.opencontainers.image.source="https://github.com/nickdesi/ffbb-data-client" \
+      org.opencontainers.image.description="FFBB Data Client FastAPI REST Server" \
+      org.opencontainers.image.licenses="Apache-2.0"
 
 USER appuser
 

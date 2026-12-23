@@ -262,6 +262,18 @@ Après installation de l’extra `server`, le package peut démarrer une API Fas
 uvicorn ffbb_data_client.api:app --host 0.0.0.0 --port 8000
 ```
 
+Ou directement via l’image Docker multi-architecture (`linux/amd64`, `linux/arm64`) publiée sur **GitHub Container Registry (GHCR)** :
+
+```bash
+docker run -d \
+  --name ffbb-api \
+  -p 8000:8000 \
+  -e FFBB_ENABLE_DIRECTUS=1 \
+  ghcr.io/nickdesi/ffbb-data-client:latest
+```
+
+*(Optionnel : ajoutez `-e FFBB_API_KEY=<votre-cle>` pour privatiser votre instance, et `-e API_FFBB_BASE_URL=... -e FFBB_DIRECTUS_PROXY_SECRET=...` si vous utilisez une passerelle Edge.)*
+
 Documentation interactive :
 
 - Swagger UI : `http://localhost:8000/docs`
