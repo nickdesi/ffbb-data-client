@@ -422,7 +422,7 @@ flowchart TB
         AUTO["Intégrations\n& Automatisations"]
     end
 
-    subgraph CF_API["CDN Edge (API Publique)"]
+    subgraph CF_API["CDN Edge (instance hébergée privée)"]
         EDGE_CACHE["Cache Edge\ns-maxage=30s..24h · SWR · stale-if-error=86400"]
     end
 
@@ -466,7 +466,7 @@ flowchart TB
 
 | Couche | Rôle | TTL / Comportement clé |
 | --- | --- | --- |
-| **CDN Edge (API publique)** | Absorbe la majorité du trafic en lecture avant l'origine | `s-maxage`: `30s` (`/lives`), `600s`→`21600s` (match-aware), `21600s` (équipes/compétitions), `86400s` (salles/logos), `3600s` (`404`) + **`stale-if-error=86400`** |
+| **CDN Edge (instance hébergée privée)** | Absorbe la majorité du trafic en lecture avant l'origine | `s-maxage`: `30s` (`/lives`), `600s`→`21600s` (match-aware), `21600s` (équipes/compétitions), `86400s` (salles/logos), `3600s` (`404`) + **`stale-if-error=86400`** |
 | **API FastAPI (`AsyncSingleflightCache`)** | Dédoublonne les rafales concurrentes (`asyncio.shield`) | Caches LRU bornés par endpoint ; **aucune mise en cache des replis dégradés** (`DEGRADED_CACHE_CONTROL`) |
 | **Passerelle Edge (optionnelle)** | Mutualise et met en cache les appels REST amont | Lecture seule authentifiée, query params normalisés (`60s` configuration, `180s` items, `600s` référentiels, `86400s` assets) |
 | **Résilience `403` / `429` / RAM** | Zéro `500` sur archives, respect des quotas, RSS maîtrisée | `403` archives → fallback Meilisearch puis `404` cachable ; indisponibilité amont → disjoncteur `30s` + `503 Retry-After` ; watchdog `purge + shrink_memory + gc + malloc_trim(0)` |
