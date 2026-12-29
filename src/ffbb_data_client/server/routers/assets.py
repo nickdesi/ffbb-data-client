@@ -353,7 +353,9 @@ async def get_asset(
 
             async def _fetch_upstream() -> tuple[bytes, str] | None:
                 base_url = (
-                    os.getenv("API_FFBB_BASE_URL", API_FFBB_BASE_URL).strip().rstrip("/")
+                    os.getenv("API_FFBB_BASE_URL", API_FFBB_BASE_URL)
+                    .strip()
+                    .rstrip("/")
                     + "/"
                 )
                 url = f"{base_url}assets/{clean_id}"
