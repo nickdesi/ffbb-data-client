@@ -2,6 +2,7 @@ const UPSTREAM_ORIGINS = ["https://api.ffbb.com", "https://api.ffbb.app"];
 const ALLOWED_PREFIXES = ["/items/", "/assets/", "/json/", "/server/"];
 const DEFAULT_UA = "FFBB/2.4.1 (Linux; U; Android 14; com.ffbb.ffbb; Build/2412)";
 const UPSTREAM_TIMEOUT_MS = 12000;
+const WAF_403_NEGATIVE_CACHE_SECONDS = 60;
 
 function edgeCacheTtlSeconds(pathname) {
   if (pathname.startsWith("/items/configuration")) {
@@ -188,12 +189,20 @@ export default {
     respHeaders.set("x-proxy-by", "ffbb-directus-worker");
     respHeaders.set("x-upstream-status", String(upstreamResp.status));
 
+    const upstreamCt = (
+      upstreamResp.headers.get("content-type") || ""
+    ).toLowerCase();
+    const isWafHtml403 =
+      upstreamResp.status === 403 && upstreamCt.includes("text/html");
+
     const effectiveCacheTtl =
       upstreamResp.status >= 200 && upstreamResp.status < 300
         ? ttl
         : upstreamResp.status === 404 && url.pathname.startsWith("/assets/")
           ? 300
-          : 0;
+          : isWafHtml403
+            ? WAF_403_NEGATIVE_CACHE_SECONDS
+            : 0;
 
     if (
       request.method === "GET" &&
