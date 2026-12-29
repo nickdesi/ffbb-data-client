@@ -8,6 +8,8 @@ import multiprocessing
 import os
 import signal
 from contextlib import asynccontextmanager
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from typing import Any
 
 from fastapi import FastAPI
@@ -152,6 +154,11 @@ TAGS_METADATA = [
     },
 ]
 
+try:
+    _API_VERSION = _pkg_version("ffbb-data-client")
+except PackageNotFoundError:
+    _API_VERSION = "0.0.0-dev"
+
 app = FastAPI(
     title="FFBB Data Client API",
     description="""
@@ -164,7 +171,7 @@ Propulsée par **ffbb-data-client**, cette interface unifie l'accès aux donnée
 - **Instance hébergée (`ffbb-api.desimone.fr`)** : l'accès aux routes `/api/*` est **privé** et protégé par clé API (`X-API-Key` ou `Authorization: Bearer <clé>`). Tout appel externe sans clé valide reçoit `HTTP 401/403`.
 - **Auto-hébergement autonome** : installez le package (`pip install "ffbb-data-client[server]"`) et lancez votre propre instance (`uvicorn ffbb_data_client.api:app`). Elle démarre sans clé par défaut et peut être privatisée via la variable d'environnement `FFBB_API_KEY`.
     """,
-    version="2.5.6",
+    version=_API_VERSION,
     openapi_tags=TAGS_METADATA,
     docs_url=None,
     redoc_url=None,
