@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.8] - 2026-12-29
+
+### Fixed
+- **Contournement du `403` BunnyCDN WAF sur `api.ffbb.com` (`worker.js`, `config.py`, `#83`)** : suppression des en-têtes navigateur `Referer` et `Origin` (`https://competitions.ffbb.com`) dans le Cloudflare Worker `ffbb-directus-proxy` et dans `DEFAULT_HEADERS` (qui déclenchaient désormais un `403` HTML BunnyCDN lorsqu'ils accompagnaient le User-Agent mobile Android FFBB), et ajout d'un basculement automatique du Worker vers `https://api.ffbb.app` en cas de `403` HTML sur `https://api.ffbb.com`.
+
 ## [2.5.7] - 2026-12-29
 
 ### Fixed

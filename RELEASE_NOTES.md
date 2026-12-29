@@ -1,6 +1,14 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.7 (Latest Release)
+## Version 2.5.8 (Latest Release)
+
+### 🔓 Résolution du `403` BunnyCDN WAF sur le Cloudflare Worker (`#83`)
+- **Suppression de `Referer`/`Origin` navigateur (`workers/ffbb-directus-proxy/worker.js`, `config.py`)** : BunnyCDN renvoie désormais un `403` HTML sur `api.ffbb.com` lorsque `Referer`/`Origin` (`https://competitions.ffbb.com`) sont envoyés avec le User-Agent mobile Android FFBB. Leur retrait rétablit instantanément les réponses `200 OK` JSON.
+- **Repli multi-origine dans le Worker (`worker.js`)** : basculement automatique vers `https://api.ffbb.app` si `https://api.ffbb.com` renvoie un `403` HTML.
+
+---
+
+## Version 2.5.7
 
 ### 🛡️ Repli complet du calendrier club en cas de blocage WAF Directus (#83) & Image Docker GHCR (#82)
 - **Fallback complet sur `/api/v1/club/{organisme_id}/matches` (`clubs.py`, `#83`)** : lorsque `FFBB_ENABLE_DIRECTUS=1` et que Directus est bloqué par le WAF BunnyCDN (`waf_blocked`) ou ne renvoie aucune rencontre, le endpoint délègue désormais immédiatement au pipeline complet **Meilisearch + Score'n'co + SportsRegions + Archive SQLite** au lieu de la seule fenêtre glissante Meilisearch, évitant un retour à 0 rencontre pendant les trêves.
