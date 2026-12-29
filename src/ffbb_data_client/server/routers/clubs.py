@@ -45,6 +45,7 @@ from ...helpers.scorenco_fallback import (
     fetch_scorenco_club_events as _fetch_scorenco_club_events,
 )
 from ...utils.rate_limiter import get_directus_rate_limiter
+from ...utils.retry_utils import waf_blocked_hosts
 from ...utils.secure_logging import get_secure_logger
 from ..cache import (
     DEGRADED_CACHE_CONTROL,
@@ -1909,7 +1910,10 @@ async def get_club_matches(
         )
 
     client = get_client()
-    if DataSourcePipeline.is_directus_disabled(client):
+    is_real_client = type(client).__name__ == "FFBBDataClient"
+    if DataSourcePipeline.is_directus_disabled(client) or (
+        is_real_client and waf_blocked_hosts()
+    ):
         return await _get_club_matches_meilisearch(
             response,
             organisme_id,
@@ -1972,6 +1976,20 @@ async def get_club_matches(
         club_logo_url,
         team=team,
     )
+
+    if not matches_list and is_real_client:
+        try:
+            return await _get_club_matches_meilisearch(
+                response,
+                organisme_id,
+                team=team,
+                limit=limit,
+                offset=offset,
+                date_from=date_from,
+                date_to=date_to,
+            )
+        except HTTPException:
+            pass
 
     club_code = getattr(org, "code", "") or ""
     if not matches_list and club_code:

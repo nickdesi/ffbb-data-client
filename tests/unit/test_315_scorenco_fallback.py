@@ -1331,3 +1331,186 @@ def test_official_poule_merge_uses_organisme_id_over_team_name():
     assert changed is True
     assert [c["ffbbMatchId"] for c in cards] == ["200000014942399"]
     assert cards[0]["isHome"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_club_matches_directus_waf_blocked_uses_full_fallback(monkeypatch):
+    """FFBB_ENABLE_DIRECTUS=1 + circuit WAF ouvert doit basculer sur le pipeline complet."""
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    mock_client = FFBBDataClient.__new__(FFBBDataClient)
+    mock_client.get_organisme_async = AsyncMock(
+        side_effect=AssertionError(
+            "Directus ne doit pas être interrogé quand WAF est ouvert"
+        )
+    )
+    org_hit = {
+        "id": "9422",
+        "code": "BFC0071024",
+        "nom": "SPORTS REUNIS CLAYETTOIS",
+        "commune": {"codePostal": "71800"},
+        "engagements": [],
+    }
+    sc_events = [
+        {
+            "id": 99001,
+            "date": "2027-01-10",
+            "time": "14:00:00",
+            "status": "to_come",
+            "level_name": "Départementale masculine U18 - Division 3",
+            "round": {"rank": 1, "name": "1ère journée"},
+            "competition": {
+                "id": 1287734,
+                "name": "DMU18 D3",
+                "fede_url": "https://competitions.ffbb.com/ligues/0071/competitions/dmu18?phase=3&poule=200000003069324",
+                "pool": "Poule E",
+            },
+            "place": {"name": "GYMNASE", "city": "LA CLAYETTE", "postalCode": "71800"},
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 1,
+                    "name_in_club": "U18 M1",
+                    "name_in_competition": "SPORTS REUNIS CLAYETTOIS - 1",
+                    "score": None,
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 0,
+                    "name_in_club": "U18 M1",
+                    "name_in_competition": "AS THIZY BOURG - 1",
+                    "score": None,
+                },
+            ],
+        }
+    ]
+
+    transport = ASGITransport(app=app)
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.server.routers.clubs.waf_blocked_hosts",
+            return_value={"api.ffbb.com": 25},
+        ),
+        patch(
+            "ffbb_data_client.api.organisme_from_meilisearch",
+            AsyncMock(return_value=org_hit),
+        ),
+        patch(
+            "ffbb_data_client.api.club_rencontres_from_meilisearch",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "ffbb_data_client.api.fetch_scorenco_club_events",
+            AsyncMock(return_value=sc_events),
+        ),
+        patch(
+            "ffbb_data_client.api.fetch_sportsregions_poule_rencontres",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "ffbb_data_client.api.load_archived_rencontres",
+            return_value=[],
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/club/9422/matches")
+
+    assert r.status_code == 200
+    assert r.headers.get("X-FFBB-Data-Source") == "meilisearch+scorenco"
+    body = r.json()
+    assert body["total"] == 1
+    assert body["matches"][0]["opponent"] == "AS THIZY BOURG - 1"
+
+
+@pytest.mark.asyncio
+async def test_get_club_matches_directus_empty_falls_back_to_full_pipeline(monkeypatch):
+    """FFBB_ENABLE_DIRECTUS=1 + 0 match Directus (ex: 1er 403 WAF) -> pipeline complet."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
+    mock_client = FFBBDataClient.__new__(FFBBDataClient)
+    mock_client.get_organisme_async = AsyncMock(
+        return_value=SimpleNamespace(
+            nom="SPORTS REUNIS CLAYETTOIS",
+            code="BFC0071024",
+            logo=None,
+            engagements=[],
+        )
+    )
+    org_hit = {
+        "id": "9422",
+        "code": "BFC0071024",
+        "nom": "SPORTS REUNIS CLAYETTOIS",
+        "commune": {"codePostal": "71800"},
+        "engagements": [],
+    }
+    sc_events = [
+        {
+            "id": 99002,
+            "date": "2027-01-17",
+            "time": "14:00:00",
+            "status": "to_come",
+            "level_name": "Départementale masculine U18 - Division 3",
+            "round": {"rank": 2, "name": "2ème journée"},
+            "competition": {
+                "id": 1287734,
+                "name": "DMU18 D3",
+                "fede_url": "https://competitions.ffbb.com/ligues/0071/competitions/dmu18?phase=3&poule=200000003069324",
+                "pool": "Poule E",
+            },
+            "place": {"name": "GYMNASE", "city": "LA CLAYETTE", "postalCode": "71800"},
+            "teams": [
+                {
+                    "role": "home",
+                    "is_team_of_club": 1,
+                    "name_in_club": "U18 M1",
+                    "name_in_competition": "SPORTS REUNIS CLAYETTOIS - 1",
+                    "score": None,
+                },
+                {
+                    "role": "away",
+                    "is_team_of_club": 0,
+                    "name_in_club": "U18 M1",
+                    "name_in_competition": "AS THIZY BOURG - 1",
+                    "score": None,
+                },
+            ],
+        }
+    ]
+
+    transport = ASGITransport(app=app)
+    with (
+        patch("ffbb_data_client.api.get_client", return_value=mock_client),
+        patch(
+            "ffbb_data_client.server.routers.clubs.waf_blocked_hosts",
+            return_value={},
+        ),
+        patch(
+            "ffbb_data_client.api.organisme_from_meilisearch",
+            AsyncMock(return_value=org_hit),
+        ),
+        patch(
+            "ffbb_data_client.api.club_rencontres_from_meilisearch",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "ffbb_data_client.api.fetch_scorenco_club_events",
+            AsyncMock(return_value=sc_events),
+        ),
+        patch(
+            "ffbb_data_client.api.fetch_sportsregions_poule_rencontres",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "ffbb_data_client.api.load_archived_rencontres",
+            return_value=[],
+        ),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get("/api/v1/club/9422/matches")
+
+    assert r.status_code == 200
+    assert r.headers.get("X-FFBB-Data-Source") == "meilisearch+scorenco"
+    body = r.json()
+    assert body["total"] == 1
+    assert body["matches"][0]["opponent"] == "AS THIZY BOURG - 1"
