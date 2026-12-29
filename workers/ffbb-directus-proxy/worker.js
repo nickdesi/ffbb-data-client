@@ -1,4 +1,4 @@
-const UPSTREAM_ORIGIN = "https://api.ffbb.com";
+const UPSTREAM_ORIGINS = ["https://api.ffbb.com", "https://api.ffbb.app"];
 const ALLOWED_PREFIXES = ["/items/", "/assets/", "/json/", "/server/"];
 const DEFAULT_UA = "FFBB/2.4.1 (Linux; U; Android 14; com.ffbb.ffbb; Build/2412)";
 const UPSTREAM_TIMEOUT_MS = 12000;
@@ -105,7 +105,6 @@ export default {
       }
     }
 
-    const upstreamUrl = UPSTREAM_ORIGIN + url.pathname + url.search;
     const upstreamHeaders = new Headers();
     upstreamHeaders.set(
       "user-agent",
@@ -120,8 +119,6 @@ export default {
       request.headers.get("accept-language") ||
         "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7"
     );
-    upstreamHeaders.set("referer", "https://competitions.ffbb.com/");
-    upstreamHeaders.set("origin", "https://competitions.ffbb.com");
 
     const auth = request.headers.get("authorization");
     if (auth) upstreamHeaders.set("authorization", auth);
@@ -131,22 +128,37 @@ export default {
     if (ifModifiedSince)
       upstreamHeaders.set("if-modified-since", ifModifiedSince);
 
-    const fetchInit = {
-      method: request.method,
-      headers: upstreamHeaders,
-      redirect: "follow",
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    };
+    let upstreamResp = null;
+    let usedOrigin = UPSTREAM_ORIGINS[0];
+    let lastErr = null;
+    for (const origin of UPSTREAM_ORIGINS) {
+      usedOrigin = origin;
+      const upstreamUrl = origin + url.pathname + url.search;
+      try {
+        const resp = await fetch(upstreamUrl, {
+          method: request.method,
+          headers: upstreamHeaders,
+          redirect: "follow",
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        });
+        const ct = (resp.headers.get("content-type") || "").toLowerCase();
+        if (resp.status === 403 && ct.includes("text/html")) {
+          upstreamResp = resp;
+          continue;
+        }
+        upstreamResp = resp;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
 
-    let upstreamResp;
-    try {
-      upstreamResp = await fetch(upstreamUrl, fetchInit);
-    } catch (err) {
-      const isTimeout = err && err.name === "TimeoutError";
+    if (!upstreamResp) {
+      const isTimeout = lastErr && lastErr.name === "TimeoutError";
       return new Response(
         JSON.stringify({
           error: isTimeout ? "Gateway Timeout" : "Bad Gateway",
-          upstream: "api.ffbb.com",
+          upstream: usedOrigin,
         }),
         {
           status: isTimeout ? 504 : 502,
