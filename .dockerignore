@@ -1,5 +1,4 @@
-# Version control & CI
-.git
+# Version control & CI (keep .git for builder stage so setuptools_scm resolves dynamic version; never copied to runner)
 .gitignore
 .github
 .pre-commit-config.yaml
