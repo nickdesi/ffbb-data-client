@@ -284,8 +284,10 @@ def try_download_directus(
     headers = {
         "User-Agent": "FFBB/2.4.1 (Linux; U; Android 14; com.ffbb.ffbb; Build/2412)",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-        "Referer": "https://competitions.ffbb.com/",
     }
+    proxy_secret = os.getenv("FFBB_DIRECTUS_PROXY_SECRET", "").strip()
+    if proxy_secret:
+        headers["X-FFBB-Proxy-Secret"] = proxy_secret
     try:
         resp = client.get(url, headers=headers)
         if resp.status_code != 200:

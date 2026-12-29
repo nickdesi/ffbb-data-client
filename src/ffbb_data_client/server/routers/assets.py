@@ -352,7 +352,11 @@ async def get_asset(
             existing = _asset_inflight.get(inflight_key)
 
             async def _fetch_upstream() -> tuple[bytes, str] | None:
-                url = f"{API_FFBB_BASE_URL}assets/{clean_id}"
+                base_url = (
+                    os.getenv("API_FFBB_BASE_URL", API_FFBB_BASE_URL).strip().rstrip("/")
+                    + "/"
+                )
+                url = f"{base_url}assets/{clean_id}"
                 resp = await http_get_async(
                     url,
                     client.api_ffbb_client.headers,
