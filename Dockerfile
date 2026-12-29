@@ -2,6 +2,7 @@
 FROM python:3.12-slim AS builder
 
 WORKDIR /app
+ARG FFBB_DATA_CLIENT_VERSION=""
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
@@ -11,6 +12,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . .
 
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    if [ -n "${FFBB_DATA_CLIENT_VERSION:-}" ]; then \
+      export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_FFBB_DATA_CLIENT="${FFBB_DATA_CLIENT_VERSION}"; \
+    elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && \
+         git describe --tags --abbrev=0 --match "v*" >/dev/null 2>&1; then \
+      export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_FFBB_DATA_CLIENT="$(git describe --tags --abbrev=0 --match 'v*' | sed 's/^v//')"; \
+    else \
+      export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_FFBB_DATA_CLIENT="$( \
+        git ls-remote --tags --refs --sort=-v:refname https://github.com/nickdesi/ffbb-data-client.git \
+          | head -n 1 | awk '{print $2}' | sed 's#refs/tags/v##' \
+      )"; \
+    fi && \
     pip install --no-cache-dir ".[server]"
 
 FROM python:3.12-slim AS runner
