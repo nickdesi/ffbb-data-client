@@ -1,6 +1,15 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.6 (Latest Release)
+## Version 2.5.7 (Latest Release)
+
+### 🛡️ Repli complet du calendrier club en cas de blocage WAF Directus (#83) & Image Docker GHCR (#82)
+- **Fallback complet sur `/api/v1/club/{organisme_id}/matches` (`clubs.py`, `#83`)** : lorsque `FFBB_ENABLE_DIRECTUS=1` et que Directus est bloqué par le WAF BunnyCDN (`waf_blocked`) ou ne renvoie aucune rencontre, le endpoint délègue désormais immédiatement au pipeline complet **Meilisearch + Score'n'co + SportsRegions + Archive SQLite** au lieu de la seule fenêtre glissante Meilisearch, évitant un retour à 0 rencontre pendant les trêves.
+- **Image Docker multi-arch GHCR (`#82`)** : publication automatisée sur `ghcr.io/nickdesi/ffbb-data-client` pour `linux/amd64` et `linux/arm64`, avec `FFBB_ENABLE_DIRECTUS=1` par défaut.
+- **OpenAPI, site & tests** : déclaration des `securitySchemes` (`X-API-Key` / `Bearer`) dans `/docs`, mise à jour de la documentation d'auto-hébergement et nouveaux tests unitaires serveur.
+
+---
+
+## Version 2.5.6
 
 ### 🔒 Authentification optionnelle `FFBB_API_KEY` & Auto-hébergement autonome
 - **Garde optionnelle `FFBB_API_KEY` sur le serveur FastAPI (`middleware.py`)** : désactivée par défaut pour que tout auto-hébergement local fonctionne sans configuration. Dès que `FFBB_API_KEY` est définie (une ou plusieurs clés séparées par des virgules), `/api/*` exige `X-API-Key` ou `Authorization: Bearer <clé>` (comparaison en temps constant), avec support de `FFBB_API_KEY_TRUSTED_ORIGINS` et `FFBB_API_KEY_ALLOW_ASSETS=1`.

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.7] - 2026-12-29
+
+### Fixed
+- **Repli complet du calendrier club en cas de blocage WAF Directus (`clubs.py`, `#83`)** : lorsque `FFBB_ENABLE_DIRECTUS=1` et que le circuit WAF Directus est ouvert ou que Directus ne renvoie aucune rencontre, `GET /api/v1/club/{organisme_id}/matches` bascule désormais sur le pipeline complet (`Meilisearch + Score'n'co + SportsRegions + Archive SQLite`) au lieu de la seule fenêtre glissante Meilisearch (qui pouvait retourner 0 rencontre en période de trêve).
+
+### Added
+- **Image Docker multi-architecture GHCR (`Dockerfile`, `publish-docker.yml`, `#82`)** : publication automatique de l'image `ghcr.io/nickdesi/ffbb-data-client` (`linux/amd64` et `linux/arm64`) avec `FFBB_ENABLE_DIRECTUS=1` par défaut.
+
+### Docs & CI
+- **OpenAPI, site & documentation** : déclaration des schémas `X-API-Key`/`Bearer` dans `/docs`, mise à jour de la landing page, FAQ, JSON-LD et `llms.txt` pour l'auto-hébergement autonome, et couverture de tests serveur étendue.
+
 ## [2.5.6] - 2026-12-22
 
 ### Added
