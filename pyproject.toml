@@ -103,7 +103,7 @@ exclude = ["tests"]
 # For smarter version schemes and other configuration options,
 # check out https://github.com/pypa/setuptools_scm
 version_scheme = "no-guess-dev"
-fallback_version = "0.0.0"
+fallback_version = "2.5.8"
 
 [tool.ruff]
 line-length = 88
