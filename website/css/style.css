@@ -173,14 +173,14 @@ section {
 .main-nav, .nav-links {
     display: flex;
     align-items: center;
-    gap: 1.5rem;
+    gap: 1.15rem;
     list-style: none;
 }
 
 .main-nav a, .nav-links a {
     color: var(--text-secondary);
     text-decoration: none;
-    font-size: 0.92rem;
+    font-size: 0.88rem;
     font-weight: 500;
     transition: color 0.2s ease;
     white-space: nowrap;
@@ -945,6 +945,21 @@ section {
    Responsive Breakpoints
    ========================================================================== */
 
+@media (max-width: 1120px) {
+    /* Collapse desktop nav before links + action chips overflow */
+    .main-nav, .nav-links, .header-dash-chip, .chip-pypi, .nav-actions .chip-mint {
+        display: none;
+    }
+
+    .mobile-menu-btn {
+        display: flex;
+    }
+
+    .mobile-nav-drawer {
+        display: flex;
+    }
+}
+
 @media (max-width: 1024px) {
     .hero-grid {
         grid-template-columns: 1fr;
@@ -980,7 +995,7 @@ section {
     }
 
     /* Mobile Navigation */
-    .main-nav, .nav-links, .header-dash-chip, .chip-pypi {
+    .main-nav, .nav-links, .header-dash-chip, .chip-pypi, .nav-actions .chip-mint {
         display: none;
     }
 
@@ -992,8 +1007,16 @@ section {
         display: flex;
     }
 
+    .brand, .nav-brand {
+        flex-shrink: 1;
+        min-width: 0;
+    }
+
     .brand span, .nav-brand span {
         font-size: 1rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     /* Hero */
@@ -1104,7 +1127,10 @@ section {
     }
 
     .brand span, .nav-brand span {
-        font-size: 0.9rem;
+        font-size: 0.88rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     .brand-logo, .nav-brand img {
