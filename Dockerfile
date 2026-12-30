@@ -12,6 +12,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . .
 
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    if [ -z "${FFBB_DATA_CLIENT_VERSION:-}" ] && [ -d .git ]; then \
+      git fetch --tags --unshallow 2>/dev/null || git fetch --tags 2>/dev/null || true; \
+    fi && \
     if [ -n "${FFBB_DATA_CLIENT_VERSION:-}" ]; then \
       export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_FFBB_DATA_CLIENT="${FFBB_DATA_CLIENT_VERSION}"; \
     fi && \
