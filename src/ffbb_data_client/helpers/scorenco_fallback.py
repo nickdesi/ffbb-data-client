@@ -136,6 +136,10 @@ _POULE_CACHE: _BoundedLRUCache[str, tuple[float, list[dict[str, Any]], float]] =
     _BoundedLRUCache(maxsize=512)
 )
 _POULE_INFLIGHT: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
+# pid -> (nom FFBB de la compétition, nom FFBB de la poule)
+_POULE_NAMES_CACHE: _BoundedLRUCache[str, tuple[str, str]] = _BoundedLRUCache(
+    maxsize=512
+)
 # (norm_club_name, dept) -> (cached_at_monotonic, club_id | None, ttl_seconds)
 _CLUB_ID_CACHE: _BoundedLRUCache[tuple[str, str], tuple[float, int | None, float]] = (
     _BoundedLRUCache(maxsize=1024)
@@ -426,6 +430,7 @@ def clear_scorenco_cache() -> None:
     """Vide les caches mémoire et réinitialise le circuit breaker (utile pour les tests)."""
     _POULE_CACHE.clear()
     _POULE_INFLIGHT.clear()
+    _POULE_NAMES_CACHE.clear()
     _CLUB_ID_CACHE.clear()
     _CLUB_EVENTS_CACHE.clear()
     _CLUB_EVENTS_INFLIGHT.clear()
@@ -656,9 +661,21 @@ async def _fetch_poule_uncached(
         _POULE_CACHE[pid] = (time.monotonic(), [], _POULE_STALE_RETRY_S)
         return []
 
+    _POULE_NAMES_CACHE[pid] = (
+        str(chosen.get("phase") or "").strip(),
+        str(chosen.get("pool") or "").strip(),
+    )
     parsed = _parse_poule_competition(chosen, pid, cid)
     _POULE_CACHE[pid] = (time.monotonic(), parsed, _POULE_TTL_S)
     return parsed
+
+
+def scorenco_poule_names(poule_id: int | str) -> tuple[str, str]:
+    """Noms FFBB ``(compétition, poule)`` vus lors du dernier chargement de la poule.
+
+    Score'n'co ne renseigne la compétition que pour les phases 2 et suivantes.
+    """
+    return _POULE_NAMES_CACHE.get(str(poule_id).strip()) or ("", "")
 
 
 async def fetch_scorenco_poule_rencontres(

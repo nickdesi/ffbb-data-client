@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Engagements officiels des poules absentes de `ffbbserver_competitions` (`meilisearch_fallback.py`)** : sans Directus, `GET /api/v1/poule/{poule_id}` lit désormais `ffbbserver_engagements` pour ces poules (surtout des phases 2 et 3). Les classements portent l'id d'engagement et le nom FFBB au lieu d'un id interne `meili_{poule}_{n}` et du nom Score'n'co. Sans rencontre officielle dans la poule, chaque équipe Score'n'co est associée à un seul engagement, et une rencontre dont une équipe n'est pas reconnue est conservée au lieu d'être écartée.
+
 ## [2.6.0] - 2026-12-30
 
 ### Added
