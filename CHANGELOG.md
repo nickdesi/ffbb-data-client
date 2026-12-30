@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-30
+
 ### Added
-- **Identifiants d'équipe Score'n'co sur les rencontres d'une poule (`scorenco_fallback.py`, `meilisearch_fallback.py`)** : `GET /api/v1/poule/{poule_id}` expose `idScorencoEquipe1` et `idScorencoEquipe2`, stables d'une phase à l'autre, pour reconnaître une équipe sans comparer son nom lorsque les engagements officiels sont indisponibles.
+- **Identifiants d'équipe Score'n'co sur les rencontres d'une poule ([#84](https://github.com/nickdesi/ffbb-data-client/pull/84))** : `GET /api/v1/poule/{poule_id}` expose `idScorencoEquipe1` et `idScorencoEquipe2` lorsque ces identifiants sont disponibles dans le repli Score'n'co. Ils permettent de reconnaître une équipe d'une phase à l'autre sans comparer son nom.
+
+### Fixed
+- **Version OpenAPI et Docker** : `/openapi.json` indique la version du paquet installé. Un build Docker ne déduit plus sa version du dernier tag distant.
+- **Synchronisation des logos** : l'origine configurée est résolue au moment de la requête.
+- **Navigation mobile et tablette** : la barre de navigation ne déborde plus.
 
 ## [2.5.8] - 2026-12-29
 
@@ -627,7 +634,8 @@ if organisme is None:
     print("Organization not found or error occurred")
 ```
 
-[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.3.3...master
+[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.0...master
+[2.6.0]: https://github.com/nickdesi/ffbb-data-client/compare/v2.5.8...v2.6.0
 [2.3.3]: https://github.com/nickdesi/ffbb-data-client/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/nickdesi/ffbb-data-client/compare/v2.3.1...v2.3.2
 [2.3.1]: https://github.com/nickdesi/ffbb-data-client/compare/v2.3.0...v2.3.1
