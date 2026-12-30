@@ -82,6 +82,9 @@ _SR_DATE_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
 _SR_SALLE_RE = re.compile(r"/salle/salle-(\d+)", re.I)
 
 
+_TEAM_NUMBER_RE = re.compile(r"\s*-\s*\d+$")
+
+
 def _norm_team(name: str) -> str:
     return " ".join(str(name or "").upper().split())
 
@@ -1017,6 +1020,37 @@ def _merge_poule_rencontres(
             existing["location"] = inc["location"]
 
 
+def _match_ranking_teams(engagements: list[str], teams: list[str]) -> dict[int, str]:
+    """Associe chaque ligne du classement (par index) à une équipe des rencontres.
+
+    Une équipe ne sert qu'une fois : « BC LYON » ne reprend pas les résultats de
+    « BC LYON - 2 » quand cette équipe a sa propre ligne. Du plus sûr au moins sûr :
+    même nom, même nom au numéro d'équipe près, puis nom inclus dans un seul autre.
+    """
+    names = {idx: _norm_team(name) for idx, name in enumerate(engagements) if name}
+    free = {team: _norm_team(team) for team in sorted(teams)}
+    matched: dict[int, str] = {}
+
+    def _take(idx: int, team: str) -> None:
+        matched[idx] = team
+        del names[idx], free[team]
+
+    def _without_number(name: str) -> str:
+        return _TEAM_NUMBER_RE.sub("", name)
+
+    for simplify in (str, _without_number):
+        for idx, name in list(names.items()):
+            for team, team_name in free.items():
+                if simplify(name) == simplify(team_name):
+                    _take(idx, team)
+                    break
+    for idx, name in list(names.items()):
+        candidates = [t for t, n in free.items() if name in n or n in name]
+        if len(candidates) == 1:
+            _take(idx, candidates[0])
+    return matched
+
+
 async def poule_from_meilisearch(
     poule_id: int | str,
     competition_id: int | str | None = None,
@@ -1246,20 +1280,12 @@ async def poule_from_meilisearch(
                 pass
 
     if classements and teams_stats:
-        norm_stats = {
-            " ".join(k.upper().split()): v for k, v in teams_stats.items() if k
-        }
-        for c in classements:
-            c_nom = " ".join(
-                str((c.get("organisme") or {}).get("nom") or "").upper().split()
-            )
-            st = norm_stats.get(c_nom)
-            if not st and c_nom:
-                for k_norm, v in norm_stats.items():
-                    if c_nom in k_norm or k_norm in c_nom:
-                        st = v
-                        break
-            if st:
+        ranked_teams = _match_ranking_teams(
+            [c["organisme"]["nom"] for c in classements], list(teams_stats)
+        )
+        for idx, c in enumerate(classements):
+            if idx in ranked_teams:
+                st = teams_stats[ranked_teams[idx]]
                 diff = st["paniersMarques"] - st["paniersEncaisses"]
                 quot = (
                     round(st["paniersMarques"] / st["paniersEncaisses"], 3)
