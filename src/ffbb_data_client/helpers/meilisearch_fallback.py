@@ -36,6 +36,7 @@ from .scorenco_fallback import (
     _significant_tokens,
     _token_stem_hit,
     fetch_scorenco_poule_rencontres,
+    scorenco_poule_incomplete,
     teams_match,
     teams_match_loose,
     teams_numeric_conflict,
@@ -1329,12 +1330,16 @@ async def poule_from_meilisearch(
                 }
             )
 
-    return {
+    poule: dict[str, Any] = {
         "id": pid,
         "nom": poule_nom or f"Poule {pid}",
         "rencontres": rencontres,
         "classements": classements,
     }
+    if scorenco_poule_incomplete(pid):
+        # Des rencontres peuvent manquer, et le classement est calculé sur elles.
+        poule["degraded"] = True
+    return poule
 
 
 async def club_rencontres_from_meilisearch(club_code: str) -> list[dict[str, Any]]:

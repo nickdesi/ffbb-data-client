@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Panne Score'n'co signalée (`scorenco_fallback.py`, `poules.py`, `clubs.py`)** : sans Directus, lorsque l'appel à Score'n'co échoue, `GET /api/v1/poule/{poule_id}`, son `/classement` et `GET /api/v1/club/{organisme_id}/matches` renvoient `"degraded": true` avec le cache court des réponses dégradées. Une poule vide ou un classement à zéro n'est plus mis en cache comme une réponse complète. Un club introuvable à cause de la panne n'est plus mémorisé comme inconnu pendant 30 minutes.
+
 ## [2.6.0] - 2026-12-30
 
 ### Added

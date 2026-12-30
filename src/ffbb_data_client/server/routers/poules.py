@@ -181,7 +181,7 @@ async def get_poule_classement(
                         "nom": poule_hit.get("nom", f"Poule {poule_id}"),
                         "classement": cls_list,
                         "count": len(cls_list),
-                        "degraded": False,
+                        "degraded": bool(poule_hit.get("degraded")),
                     }, directus_attempted
             except Exception as e:
                 logger.debug(
