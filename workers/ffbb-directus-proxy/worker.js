@@ -142,11 +142,6 @@ export default {
           redirect: "follow",
           signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
         });
-        const ct = (resp.headers.get("content-type") || "").toLowerCase();
-        if (resp.status === 403 && ct.includes("text/html")) {
-          upstreamResp = resp;
-          continue;
-        }
         upstreamResp = resp;
         break;
       } catch (err) {
