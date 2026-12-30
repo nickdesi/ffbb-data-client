@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Identifiants d'équipe Score'n'co sur les rencontres d'une poule (`scorenco_fallback.py`, `meilisearch_fallback.py`)** : `GET /api/v1/poule/{poule_id}` expose `idScorencoEquipe1` et `idScorencoEquipe2`, stables d'une phase à l'autre, pour reconnaître une équipe sans comparer son nom lorsque les engagements officiels sont indisponibles.
+
 ## [2.5.8] - 2026-12-29
 
 ### Fixed

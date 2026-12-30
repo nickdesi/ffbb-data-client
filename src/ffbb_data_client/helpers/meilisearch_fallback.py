@@ -893,6 +893,31 @@ def _official_only(rencontres: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [m for m in rencontres if not _is_scorenco(m)]
 
 
+def _copy_scorenco_team_ids(existing: dict[str, Any], inc: dict[str, Any]) -> None:
+    """Reporte les ids d'équipe Score'n'co sur la rencontre conservée.
+
+    La fusion tolère un domicile/extérieur inversé entre deux sources : les ids sont
+    alors croisés pour rester attachés à la bonne équipe.
+    """
+    id1 = str(inc.get("idScorencoEquipe1") or "")
+    id2 = str(inc.get("idScorencoEquipe2") or "")
+    if not id1 and not id2:
+        return
+    e1, e2 = (
+        str(existing.get("nomEquipe1") or ""),
+        str(existing.get("nomEquipe2") or ""),
+    )
+    i1, i2 = str(inc.get("nomEquipe1") or ""), str(inc.get("nomEquipe2") or "")
+    if _side_score(e1, i2) + _side_score(e2, i1) > _side_score(e1, i1) + _side_score(
+        e2, i2
+    ):
+        id1, id2 = id2, id1
+    if id1 and not existing.get("idScorencoEquipe1"):
+        existing["idScorencoEquipe1"] = id1
+    if id2 and not existing.get("idScorencoEquipe2"):
+        existing["idScorencoEquipe2"] = id2
+
+
 def _merge_poule_rencontres(
     rencontres: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
@@ -983,6 +1008,8 @@ def _merge_poule_rencontres(
             existing["date_rencontre"] = inc_dt
             if inc.get("horaire") or not existing.get("horaire"):
                 existing["horaire"] = str(inc.get("horaire") or inc_hhmm)
+
+        _copy_scorenco_team_ids(existing, inc)
 
         if not existing.get("salle") and inc.get("salle"):
             existing["salle"] = inc["salle"]
