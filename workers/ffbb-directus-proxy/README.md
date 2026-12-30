@@ -6,6 +6,7 @@ Relais HTTP lecture seule (`GET`/`HEAD`) permettant à `ffbb-data-client` d'inte
 - Authentification obligatoire par secret partagé dans l'en-tête `X-FFBB-Proxy-Secret` (comparaison en temps constant).
 - Liste blanche stricte des préfixes relayés : `/items/`, `/assets/`, `/json/`, `/server/` (plus `/health`).
 - Aucun secret n'est stocké dans ce dépôt : le secret est injecté côté Cloudflare via `PROXY_SECRET`.
+- Sur refus BunnyCDN WAF (`403 text/html`), le relais retourne immédiatement la réponse sans basculer sur une autre origine et applique un cache négatif court (60 s) pour ne pas amplifier les blocages.
 
 ## Déploiement avec Wrangler
 ```bash
