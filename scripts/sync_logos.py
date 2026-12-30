@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import re
 import shutil
@@ -164,13 +165,18 @@ def fetch_region_logos(region_prefix: str) -> dict[str, str]:
     return needed
 
 
-def fetch_national_logos() -> dict[str, str]:
-    """Interroge Meilisearch ffbbserver_organismes pour tous les organismes de France."""
+def fetch_national_catalog() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Interroge Meilisearch ffbbserver_organismes pour tous les organismes de France.
+
+    Retourne (needed_by_uuid, by_org_id, by_code) en une seule passe.
+    """
     headers = {
         "Authorization": f"Bearer {MEILISEARCH_TOKEN}",
         "Content-Type": "application/json",
     }
     needed: dict[str, str] = {}
+    by_org_id: dict[str, str] = {}
+    by_code: dict[str, str] = {}
 
     def _collect(hits: list[dict[str, Any]]) -> None:
         for hit in hits:
@@ -183,8 +189,16 @@ def fetch_national_logos() -> dict[str, str]:
             if not lid:
                 continue
             clean_id = str(lid).strip().lower()
-            if UUID_RE.match(clean_id) and clean_id not in needed:
+            if not UUID_RE.match(clean_id):
+                continue
+            if clean_id not in needed:
                 needed[clean_id] = str(hit.get("nom") or "?").strip()
+            oid = str(hit.get("id") or "").strip()
+            if oid and oid not in by_org_id:
+                by_org_id[oid] = clean_id
+            code = str(hit.get("code") or "").strip().upper()
+            if code and code not in by_code:
+                by_code[code] = clean_id
 
     with httpx.Client(timeout=20.0) as client:
         facet_resp = client.post(
@@ -228,7 +242,67 @@ def fetch_national_logos() -> dict[str, str]:
         resp_inst.raise_for_status()
         _collect(resp_inst.json().get("hits", []))
 
+    try:
+        from ffbb_data_client.helpers.meilisearch_fallback import (
+            LOCAL_ORGANISME_LOGO_FALLBACKS,
+        )
+
+        for key, fallback_uuid in LOCAL_ORGANISME_LOGO_FALLBACKS.items():
+            clean_uuid = fallback_uuid.strip().lower()
+            if not UUID_RE.match(clean_uuid):
+                continue
+            if key.isdigit():
+                by_org_id.setdefault(key, clean_uuid)
+            else:
+                by_code.setdefault(key.strip().upper(), clean_uuid)
+    except Exception:
+        pass
+
+    return needed, by_org_id, by_code
+
+
+def fetch_national_logos() -> dict[str, str]:
+    """Interroge Meilisearch ffbbserver_organismes pour tous les organismes de France."""
+    needed, _, _ = fetch_national_catalog()
     return needed
+
+
+def write_logo_index(
+    index_path: Path,
+    by_org_id: dict[str, str],
+    by_code: dict[str, str],
+) -> None:
+    """Écrit atomiquement index.json (by_org_id & by_code -> uuid)."""
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 1,
+        "by_org_id": dict(sorted(by_org_id.items())),
+        "by_code": dict(sorted(by_code.items())),
+    }
+    tmp_path = index_path.parent / f".{index_path.name}.{os.getpid()}.tmp"
+    try:
+        tmp_path.write_text(
+            json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        tmp_path.replace(index_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def validate_raster_image(data: bytes) -> bool:
+    """Vérifie qu'une image raster se décode entièrement (rejette les flux corrompus)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return True
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.load()
+            width, height = img.size
+            return width > 0 and height > 0
+    except Exception:
+        return False
 
 
 def convert_to_webp(
@@ -241,12 +315,16 @@ def convert_to_webp(
         return None
     try:
         with Image.open(io.BytesIO(data)) as img:
+            img.load()
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGBA")
             img.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
             out = io.BytesIO()
             img.save(out, format="WEBP", quality=quality, method=4)
-            return out.getvalue()
+            encoded = out.getvalue()
+            if not validate_raster_image(encoded):
+                return None
+            return encoded
     except Exception:
         return None
 
@@ -344,6 +422,8 @@ def _download_once(
                 False,
             )
         payload = resp.content
+        if ext != ".svg" and not validate_raster_image(payload):
+            return False, "corrupt_image", None, False
         if as_webp and ext != ".svg":
             converted = convert_to_webp(payload)
             if converted is not None:
@@ -435,12 +515,29 @@ def main() -> int:
         action="store_true",
         help="Retourner 0 même si certains logos restent bloqués en 403",
     )
+    parser.add_argument(
+        "--index-out",
+        type=Path,
+        default=None,
+        help="Chemin de sortie pour l'index club->UUID (index.json) en mode --national",
+    )
     args = parser.parse_args()
 
     dest_dir: Path = args.dest
     dest_dir.mkdir(parents=True, exist_ok=True)
+    by_org_id: dict[str, str] = {}
+    by_code: dict[str, str] = {}
     if args.national:
-        needed = fetch_national_logos()
+        if args.index_out is not None:
+            needed, by_org_id, by_code = fetch_national_catalog()
+            if not args.dry_run:
+                write_logo_index(args.index_out, by_org_id, by_code)
+                print(
+                    f"Index clubs->logos écrit: {args.index_out} "
+                    f"({len(by_org_id)} IDs, {len(by_code)} codes)"
+                )
+        else:
+            needed = fetch_national_logos()
     elif args.region:
         needed = fetch_region_logos(args.region)
     else:

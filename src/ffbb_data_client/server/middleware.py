@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import hmac
 import os
+import re
 import threading
 import time
 import uuid
@@ -112,6 +113,9 @@ def _is_trusted_origin(request: Request, trusted_origins: list[str]) -> bool:
     return False
 
 
+_PUBLIC_CLUB_LOGO_RE = re.compile(r"^/api/v1/club/[^/]+/logo$")
+
+
 async def api_key_auth_middleware(request: Request, call_next):
     """Optional API key guard enabled only when FFBB_API_KEY is configured."""
     raw_keys = os.getenv("FFBB_API_KEY", "").strip()
@@ -128,7 +132,10 @@ async def api_key_auth_middleware(request: Request, call_next):
         "yes",
         "on",
     )
-    if allow_assets and request.url.path.startswith("/api/v1/assets/"):
+    if allow_assets and (
+        request.url.path.startswith("/api/v1/assets/")
+        or _PUBLIC_CLUB_LOGO_RE.match(request.url.path)
+    ):
         return await call_next(request)
 
     trusted_raw = os.getenv("FFBB_API_KEY_TRUSTED_ORIGINS", "")

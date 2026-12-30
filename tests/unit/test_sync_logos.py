@@ -116,3 +116,36 @@ def test_repeated_or_long_rate_limit_aborts_partial_sync(run_sync, retry_after):
     assert [uuid for uuid, _ in requests] == (
         UUIDS[:1] * 2 if retry_after == "1" else UUIDS[:1]
     )
+
+
+def test_corrupt_webp_is_rejected_and_index_is_written_atomically(tmp_path):
+    import json
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "sync_logos.py"
+    spec = importlib.util.spec_from_file_location("sync_logos_extra", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    corrupt_webp = b"RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00corrupt_data"
+    assert mod.detect_image_ext(corrupt_webp) == ".webp"
+    assert mod.validate_raster_image(corrupt_webp) is False
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, content=corrupt_webp)
+        )
+    )
+    ok, info, _, _ = mod._download_once(client, UUIDS[0], tmp_path, as_webp=True)
+    assert ok is False
+    assert info == "corrupt_image"
+    assert not (tmp_path / f"{UUIDS[0]}.webp").exists()
+
+    index_path = tmp_path / "index.json"
+    mod.write_logo_index(index_path, {"9282": UUIDS[0]}, {"ARA0063029": UUIDS[0]})
+    data = json.loads(index_path.read_text(encoding="utf-8"))
+    assert data == {
+        "version": 1,
+        "by_org_id": {"9282": UUIDS[0]},
+        "by_code": {"ARA0063029": UUIDS[0]},
+    }

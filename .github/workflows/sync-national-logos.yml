@@ -94,6 +94,7 @@ jobs:
           python scripts/sync_logos.py \
             --national \
             --dest /tmp/logos-national \
+            --index-out /tmp/logos-national/index.json \
             --webp \
             --workers 1 \
             --allow-partial \
@@ -110,11 +111,23 @@ jobs:
 
           archive = Path('/tmp/logos-national.tar.gz')
           logos_dir = Path('/tmp/logos-national')
-          count = sum(1 for p in logos_dir.iterdir() if p.is_file())
+          count = sum(
+              1
+              for p in logos_dir.iterdir()
+              if p.is_file() and p.name != 'index.json' and not p.name.startswith('.')
+          )
           sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+          index_path = logos_dir / 'index.json'
+          index_data = (
+              json.loads(index_path.read_text(encoding='utf-8'))
+              if index_path.is_file()
+              else {}
+          )
           manifest = {
               'updated_at': datetime.now(timezone.utc).isoformat(),
               'count': count,
+              'by_org_id_count': len(index_data.get('by_org_id', {})),
+              'by_code_count': len(index_data.get('by_code', {})),
               'size_bytes': archive.stat().st_size,
               'sha256': sha256,
           }

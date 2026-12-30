@@ -1,10 +1,11 @@
-"""Asset & logo proxy router (/api/v1/assets/{asset_id})."""
+"""Asset & logo proxy router (/api/v1/assets/{asset_id} & /api/v1/club/{club_ref}/logo)."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import io
+import json
 import os
 import re
 import tarfile
@@ -18,8 +19,14 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi import Path as PathParam
 
-from ...config import API_FFBB_BASE_URL
+from ...config import API_FFBB_BASE_URL, MEILISEARCH_INDEX_ORGANISMES
 from ...exceptions import FFBBRateLimitError
+from ...helpers.meilisearch_fallback import (
+    LOCAL_ORGANISME_LOGO_FALLBACKS,
+    meili_search_async,
+    organisme_from_meilisearch,
+    resolve_organisme_logo_id,
+)
 from ...utils.rate_limiter import get_directus_rate_limiter
 from ...utils.secure_logging import get_secure_logger
 from ..compat import api_attr
@@ -46,6 +53,10 @@ _NATIONAL_SYNC_INTERVAL_S = 24 * 3600
 _NATIONAL_SYNC_COOLDOWN_S = 3600
 
 _ASSET_UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+_CLUB_ORG_ID_RE = re.compile(r"^\d{1,20}$")
+_CLUB_CODE_RE = re.compile(r"^[A-Za-z]{2,4}\d{4,10}$")
+_LOGO_INDEX_FILENAME = "index.json"
+_LOGO_INDEX_MAX_BYTES = 5 * 1024 * 1024
 _SAFE_LOGO_FILENAME_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|png|jpg|jpeg|svg)$"
 )
@@ -55,6 +66,15 @@ _asset_cache_lock = threading.RLock()
 _asset_inflight: dict[tuple[int, str], asyncio.Task[tuple[bytes, str] | None]] = {}
 _ASSET_CACHE_MAX = 512
 _ASSET_CACHE_TTL_S = 3600.0
+_CLUB_LOGO_REF_CACHE_MAX = 1024
+_CLUB_LOGO_REF_HIT_TTL_S = 3600.0
+_CLUB_LOGO_REF_MISS_TTL_S = 300.0
+_INDEX_UNSET = object()
+_club_logo_index_sig: tuple[str, int, int] | None | object = _INDEX_UNSET
+_club_logo_index_by_id: dict[str, str] = {}
+_club_logo_index_by_code: dict[str, str] = {}
+_club_logo_ref_cache: OrderedDict[str, tuple[str | None, float]] = OrderedDict()
+_club_logo_ref_inflight: dict[tuple[int, str], asyncio.Task[str | None]] = {}
 _LOCAL_LOGO_EXTS = (
     (".webp", "image/webp"),
     (".png", "image/png"),
@@ -80,11 +100,19 @@ def trim_asset_cache(aggressive: bool = False) -> int:
             _asset_bytes_cache.pop(k, None)
             _asset_cache_meta.pop(k, None)
         evicted += len(expired_assets)
+        expired_refs = [k for k, (_, exp) in _club_logo_ref_cache.items() if now > exp]
+        for k in expired_refs:
+            _club_logo_ref_cache.pop(k, None)
+        evicted += len(expired_refs)
         if aggressive:
             target = len(_asset_bytes_cache) // 2
             while len(_asset_bytes_cache) > target:
                 evicted_key, _ = _asset_bytes_cache.popitem(last=False)
                 _asset_cache_meta.pop(evicted_key, None)
+                evicted += 1
+            ref_target = len(_club_logo_ref_cache) // 2
+            while len(_club_logo_ref_cache) > ref_target:
+                _club_logo_ref_cache.popitem(last=False)
                 evicted += 1
     return evicted
 
@@ -147,7 +175,7 @@ def _load_local_logo(clean_id: str) -> tuple[bytes, str] | None:
 
 
 def _extract_national_tar(raw_tar_gz: bytes, dest_dir: Path) -> int:
-    """Extrait uniquement les fichiers <uuid>.(webp|png|jpg|jpeg|svg) sans traversée de chemin."""
+    """Extrait uniquement les logos <uuid>.(webp|png|jpg|jpeg|svg) et index.json sans traversée."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     extracted = 0
     with tarfile.open(fileobj=io.BytesIO(raw_tar_gz), mode="r:gz") as tf:
@@ -155,17 +183,29 @@ def _extract_national_tar(raw_tar_gz: bytes, dest_dir: Path) -> int:
             if not member.isfile():
                 continue
             name = Path(member.name).name.lower()
-            if not _SAFE_LOGO_FILENAME_RE.match(name):
+            is_index = (
+                name == _LOGO_INDEX_FILENAME and member.size <= _LOGO_INDEX_MAX_BYTES
+            )
+            if not is_index and not _SAFE_LOGO_FILENAME_RE.match(name):
                 continue
             src = tf.extractfile(member)
             if src is None:
                 continue
+            raw = src.read()
+            if is_index:
+                try:
+                    parsed = json.loads(raw.decode("utf-8"))
+                    if not isinstance(parsed, dict):
+                        continue
+                except Exception:
+                    continue
             tmp_path = dest_dir / f".{name}.{os.getpid()}.tmp"
             final_path = dest_dir / name
             try:
-                tmp_path.write_bytes(src.read())
+                tmp_path.write_bytes(raw)
                 tmp_path.replace(final_path)
-                extracted += 1
+                if not is_index:
+                    extracted += 1
             finally:
                 tmp_path.unlink(missing_ok=True)
     return extracted
@@ -215,10 +255,14 @@ async def sync_national_logos_once(
             return {"status": "unavailable", "http_status": resp.status_code}
 
         count = await asyncio.to_thread(_extract_national_tar, resp.content, target_dir)
-        if count > 0:
+        if count > 0 or (target_dir / _LOGO_INDEX_FILENAME).is_file():
+            global _club_logo_index_sig
             with _asset_cache_lock:
-                _asset_bytes_cache.clear()
-                _asset_cache_meta.clear()
+                if count > 0:
+                    _asset_bytes_cache.clear()
+                    _asset_cache_meta.clear()
+                _club_logo_index_sig = _INDEX_UNSET
+                _club_logo_ref_cache.clear()
         new_etag = resp.headers.get("etag", "").strip()
         if new_etag:
             etag_file.write_text(new_etag, encoding="utf-8")
@@ -243,30 +287,167 @@ async def _national_logos_sync_loop() -> None:
         await asyncio.sleep(_NATIONAL_SYNC_INTERVAL_S)
 
 
-@router.get(
-    "/api/v1/assets/{asset_id}",
-    operation_id="getAsset",
-    tags=["Clubs"],
-    summary="Proxy d'assets et logos FFBB (anti-blocage BunnyCDN)",
-    response_description="Image binaire du logo de club ou de compétition",
-)
-@router.head(
-    "/api/v1/assets/{asset_id}",
-    include_in_schema=False,
-)
-async def get_asset(
-    request: Request,
-    asset_id: str = PathParam(
-        ...,
-        description="UUID de l'asset FFBB Directus",
-        examples=["2784a7b8-1c06-4334-aa6e-16a371475971"],
-    ),
-):
-    """Sert un logo/asset FFBB en contournant le blocage navigateur BunnyCDN."""
-    clean_id = asset_id.strip().lower()
-    if not _ASSET_UUID_RE.match(clean_id):
-        raise HTTPException(status_code=400, detail="Identifiant d'asset invalide.")
+def _load_club_logo_index() -> tuple[dict[str, str], dict[str, str]]:
+    """Charge l'index national club->UUID en mémoire, avec rechargement automatique si modifié."""
+    global _club_logo_index_sig, _club_logo_index_by_id, _club_logo_index_by_code
 
+    index_path = _national_logos_dir() / _LOGO_INDEX_FILENAME
+    try:
+        st = index_path.stat()
+        sig: tuple[str, int, int] | None = (
+            str(index_path.resolve()),
+            st.st_mtime_ns,
+            st.st_size,
+        )
+    except OSError:
+        sig = None
+
+    with _asset_cache_lock:
+        if sig == _club_logo_index_sig:
+            return _club_logo_index_by_id, _club_logo_index_by_code
+
+    by_id: dict[str, str] = {}
+    by_code: dict[str, str] = {}
+    if sig is not None:
+        try:
+            raw = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                raw_ids = raw.get("by_org_id")
+                if isinstance(raw_ids, dict):
+                    by_id = {
+                        str(k).strip(): str(v).strip().lower()
+                        for k, v in raw_ids.items()
+                        if str(k).strip()
+                        and _ASSET_UUID_RE.match(str(v).strip().lower())
+                    }
+                raw_codes = raw.get("by_code")
+                if isinstance(raw_codes, dict):
+                    by_code = {
+                        str(k).strip().upper(): str(v).strip().lower()
+                        for k, v in raw_codes.items()
+                        if str(k).strip()
+                        and _ASSET_UUID_RE.match(str(v).strip().lower())
+                    }
+        except Exception as exc:
+            logger.warning("Index national logos illisible (%s): %s", index_path, exc)
+
+    with _asset_cache_lock:
+        _club_logo_index_sig = sig
+        _club_logo_index_by_id = by_id
+        _club_logo_index_by_code = by_code
+        return _club_logo_index_by_id, _club_logo_index_by_code
+
+
+def _lookup_club_logo_uuid_local(clean_ref: str) -> str | None:
+    """Résolution locale O(1) depuis UUID direct, index national ou overrides locaux."""
+    lower_ref = clean_ref.lower()
+    if _ASSET_UUID_RE.match(lower_ref):
+        return lower_ref
+
+    by_id, by_code = _load_club_logo_index()
+    upper_ref = clean_ref.upper()
+    if _CLUB_ORG_ID_RE.match(clean_ref):
+        if clean_ref in by_id:
+            return by_id[clean_ref]
+    elif upper_ref in by_code:
+        return by_code[upper_ref]
+
+    for key in (clean_ref, upper_ref):
+        fallback = LOCAL_ORGANISME_LOGO_FALLBACKS.get(key)
+        if fallback and _ASSET_UUID_RE.match(fallback.lower()):
+            return fallback.lower()
+    return None
+
+
+async def _resolve_club_logo_uuid(club_ref: str) -> str | None:
+    """Résout un ID organisme (9282), code FFBB (ARA0063029) ou UUID vers son UUID d'asset."""
+    clean_ref = club_ref.strip()
+    is_uuid = bool(_ASSET_UUID_RE.match(clean_ref.lower()))
+    is_org_id = bool(_CLUB_ORG_ID_RE.match(clean_ref))
+    is_code = bool(_CLUB_CODE_RE.match(clean_ref))
+    if not (is_uuid or is_org_id or is_code):
+        raise HTTPException(
+            status_code=400, detail="Identifiant ou code club invalide."
+        )
+
+    local_uuid = _lookup_club_logo_uuid_local(clean_ref)
+    if local_uuid is not None:
+        return local_uuid
+
+    cache_key = clean_ref if is_org_id else clean_ref.upper()
+    now = time.monotonic()
+    with _asset_cache_lock:
+        cached = _club_logo_ref_cache.get(cache_key)
+        if cached is not None:
+            cached_uuid, expires_at = cached
+            if now <= expires_at:
+                _club_logo_ref_cache.move_to_end(cache_key)
+                return cached_uuid
+            _club_logo_ref_cache.pop(cache_key, None)
+
+    inflight_key = (id(asyncio.get_running_loop()), cache_key)
+    existing = _club_logo_ref_inflight.get(inflight_key)
+
+    async def _lookup_meili() -> str | None:
+        if is_org_id:
+            org = await organisme_from_meilisearch(clean_ref)
+            resolved = resolve_organisme_logo_id(org)
+        else:
+            code = clean_ref.upper()
+            hits = await meili_search_async(
+                MEILISEARCH_INDEX_ORGANISMES,
+                {
+                    "q": code,
+                    "attributesToSearchOn": ["code"],
+                    "limit": 5,
+                    "attributesToRetrieve": ["id", "code", "logo"],
+                },
+            )
+            exact = next(
+                (h for h in hits if str(h.get("code") or "").strip().upper() == code),
+                None,
+            )
+            resolved = resolve_organisme_logo_id(exact)
+        if resolved and _ASSET_UUID_RE.match(resolved.strip().lower()):
+            return resolved.strip().lower()
+        return None
+
+    if existing is not None and not existing.done():
+        task = existing
+    else:
+        task = asyncio.create_task(_lookup_meili())
+        _club_logo_ref_inflight[inflight_key] = task
+
+        def _cleanup(done_task: asyncio.Task[str | None]) -> None:
+            if _club_logo_ref_inflight.get(inflight_key) is done_task:
+                _club_logo_ref_inflight.pop(inflight_key, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task.add_done_callback(_cleanup)
+
+    try:
+        resolved_uuid = await asyncio.shield(task)
+    except Exception as exc:
+        logger.warning("Résolution logo club %s indisponible: %s", cache_key, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Résolution du logo temporairement indisponible.",
+            headers={"Cache-Control": "no-store"},
+        ) from exc
+
+    ttl = _CLUB_LOGO_REF_HIT_TTL_S if resolved_uuid else _CLUB_LOGO_REF_MISS_TTL_S
+    with _asset_cache_lock:
+        _club_logo_ref_cache[cache_key] = (resolved_uuid, time.monotonic() + ttl)
+        _club_logo_ref_cache.move_to_end(cache_key)
+        while len(_club_logo_ref_cache) > _CLUB_LOGO_REF_CACHE_MAX:
+            _club_logo_ref_cache.popitem(last=False)
+
+    return resolved_uuid
+
+
+async def _serve_asset(request: Request, clean_id: str) -> Response:
+    """Sert les octets d'un asset validé avec ETag, 304, HEAD et repli Directus."""
     is_head = request.method == "HEAD"
     if_none_match = request.headers.get("if-none-match", "")
 
@@ -279,6 +460,7 @@ async def get_asset(
             ),
             "Access-Control-Allow-Origin": "*",
             "ETag": etag_val,
+            "X-FFBB-Logo-UUID": clean_id,
         }
         if mt == "image/svg+xml":
             headers["Content-Security-Policy"] = "sandbox"
@@ -436,3 +618,62 @@ async def get_asset(
         return Response(status_code=304, headers=resp_headers)
 
     return _build_asset_response(content_bytes, media_type, resp_headers)
+
+
+@router.get(
+    "/api/v1/assets/{asset_id}",
+    operation_id="getAsset",
+    tags=["Clubs"],
+    summary="Proxy d'assets et logos FFBB (anti-blocage BunnyCDN)",
+    response_description="Image binaire du logo de club ou de compétition",
+)
+@router.head(
+    "/api/v1/assets/{asset_id}",
+    include_in_schema=False,
+)
+async def get_asset(
+    request: Request,
+    asset_id: str = PathParam(
+        ...,
+        description="UUID de l'asset FFBB Directus",
+        examples=["2784a7b8-1c06-4334-aa6e-16a371475971"],
+    ),
+):
+    """Sert un logo/asset FFBB en contournant le blocage navigateur BunnyCDN."""
+    clean_id = asset_id.strip().lower()
+    if not _ASSET_UUID_RE.match(clean_id):
+        raise HTTPException(status_code=400, detail="Identifiant d'asset invalide.")
+    return await _serve_asset(request, clean_id)
+
+
+@router.get(
+    "/api/v1/club/{club_ref}/logo",
+    operation_id="getClubLogo",
+    tags=["Clubs"],
+    summary="Logo officiel d'un club par ID organisme ou code FFBB",
+    response_description="Image binaire du logo officiel du club",
+)
+@router.head(
+    "/api/v1/club/{club_ref}/logo",
+    include_in_schema=False,
+)
+async def get_club_logo(
+    request: Request,
+    club_ref: str = PathParam(
+        ...,
+        description=(
+            "ID organisme FFBB (ex: 9282), code club FFBB (ex: ARA0063029) "
+            "ou UUID d'asset"
+        ),
+        examples=["9282", "ARA0063029"],
+    ),
+):
+    """Résout le logo d'un club en O(1) via l'index national (repli Meilisearch) et sert l'image."""
+    logo_uuid = await _resolve_club_logo_uuid(club_ref)
+    if not logo_uuid:
+        raise HTTPException(
+            status_code=404,
+            detail="Logo introuvable pour ce club.",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+    return await _serve_asset(request, logo_uuid)

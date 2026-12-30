@@ -318,6 +318,169 @@ async def test_get_asset_invalidates_memory_cache_when_local_logo_file_changes(
         assert r2_304.status_code == 304
 
 
+@pytest.mark.asyncio
+async def test_club_logo_resolves_from_national_index_and_supports_head_and_304(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """GET/HEAD /api/v1/club/{org_id|code}/logo résout en O(1) via index.json extrait du tar."""
+    import io
+    import json
+    import tarfile
+
+    import httpx
+
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    gerzat_uuid = "6039dd36-fd7e-4371-b303-c1ac464b504d"
+    index_payload = json.dumps(
+        {
+            "version": 1,
+            "by_org_id": {"9282": gerzat_uuid},
+            "by_code": {"ARA0063029": gerzat_uuid},
+        }
+    ).encode("utf-8")
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in (
+            (f"{gerzat_uuid}.webp", b"RIFF0000WEBPGERZAT"),
+            ("index.json", index_payload),
+        ):
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    archive_bytes = buf.getvalue()
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, headers: dict[str, str] | None = None):
+            return httpx.Response(200, content=archive_bytes, headers={"ETag": '"v2"'})
+
+    assets_router._asset_bytes_cache.clear()
+    assets_router._asset_cache_meta.clear()
+    assets_router._club_logo_ref_cache.clear()
+    monkeypatch.setattr(
+        assets_router, "_club_logo_index_sig", assets_router._INDEX_UNSET
+    )
+    monkeypatch.setattr(assets_router.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setenv("FFBB_NATIONAL_LOGOS_DIR", str(tmp_path))
+
+    sync_res = await assets_router.sync_national_logos_once(
+        url="https://example.test/logos-national.tar.gz", dest_dir=tmp_path, force=True
+    )
+    assert sync_res == {"status": "updated", "count": 1}
+    assert (tmp_path / "index.json").is_file()
+
+    transport = ASGITransport(app=app)
+    with patch(
+        "ffbb_data_client.server.routers.assets.meili_search_async",
+        new=AsyncMock(side_effect=AssertionError("Meilisearch should not be called")),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_id = await ac.get("/api/v1/club/9282/logo")
+            r_code = await ac.get("/api/v1/club/ara0063029/logo")
+            r_head = await ac.head("/api/v1/club/ARA0063029/logo")
+            r_304 = await ac.get(
+                "/api/v1/club/9282/logo",
+                headers={"If-None-Match": r_id.headers["etag"]},
+            )
+
+    assert r_id.status_code == 200
+    assert r_id.content == b"RIFF0000WEBPGERZAT"
+    assert r_id.headers["x-ffbb-logo-uuid"] == gerzat_uuid
+    assert r_code.status_code == 200
+    assert r_code.content == b"RIFF0000WEBPGERZAT"
+    assert r_head.status_code == 200
+    assert r_head.content == b""
+    assert int(r_head.headers["content-length"]) == len(b"RIFF0000WEBPGERZAT")
+    assert r_304.status_code == 304
+
+
+@pytest.mark.asyncio
+async def test_club_logo_meilisearch_fallback_caches_hits_misses_and_rejects_bad_ref(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """Repli Meilisearch sur code club + cache négatif 404 + rejet 400 + 503 non caché."""
+    from ffbb_data_client import api
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    club_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    (tmp_path / f"{club_uuid}.webp").write_bytes(b"RIFF0000WEBPMEILI")
+
+    assets_router._asset_bytes_cache.clear()
+    assets_router._asset_cache_meta.clear()
+    assets_router._club_logo_ref_cache.clear()
+    monkeypatch.setattr(
+        assets_router, "_club_logo_index_sig", assets_router._INDEX_UNSET
+    )
+    monkeypatch.setattr(api, "_LOGOS_DIR", tmp_path)
+    monkeypatch.setenv("FFBB_NATIONAL_LOGOS_DIR", str(tmp_path / "empty-national"))
+
+    calls: list[dict] = []
+
+    async def _fake_meili(index_uid: str, body: dict):
+        calls.append(body)
+        if body.get("q") == "ARA0063029":
+            return [{"id": "9282", "code": "ARA0063029", "logo": {"id": club_uuid}}]
+        if body.get("q") == "ARA0099999":
+            return []
+        raise RuntimeError("meili down")
+
+    transport = ASGITransport(app=app)
+    with patch(
+        "ffbb_data_client.server.routers.assets.meili_search_async",
+        new=AsyncMock(side_effect=_fake_meili),
+    ):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r_bad = await ac.get("/api/v1/club/not-a-valid-club!/logo")
+            r_ok1 = await ac.get("/api/v1/club/ARA0063029/logo")
+            r_ok2 = await ac.get("/api/v1/club/ARA0063029/logo")
+            r_miss1 = await ac.get("/api/v1/club/ARA0099999/logo")
+            r_miss2 = await ac.get("/api/v1/club/ARA0099999/logo")
+            r_err = await ac.get("/api/v1/club/ARA0088888/logo")
+
+    assert r_bad.status_code == 400
+    assert r_ok1.status_code == 200
+    assert r_ok2.status_code == 200
+    assert r_miss1.status_code == 404
+    assert r_miss2.status_code == 404
+    assert r_err.status_code == 503
+    # 1 seul appel pour le hit, 1 seul pour le miss (caché), 1 pour l'erreur
+    assert [c.get("q") for c in calls] == ["ARA0063029", "ARA0099999", "ARA0088888"]
+    assert "ARA0088888" not in assets_router._club_logo_ref_cache
+
+
+@pytest.mark.asyncio
+async def test_club_logo_respects_api_key_allow_assets_middleware(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """/api/v1/club/{ref}/logo est exempté si FFBB_API_KEY_ALLOW_ASSETS=1, bloqué en 401 sinon."""
+    from ffbb_data_client.server.routers import assets as assets_router
+
+    assets_router._asset_bytes_cache.clear()
+    assets_router._club_logo_ref_cache.clear()
+    monkeypatch.setenv("FFBB_API_KEY", "super-secret-key")
+    monkeypatch.setenv("FFBB_API_KEY_ALLOW_ASSETS", "1")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        r_public = await ac.get(f"/api/v1/club/{ORB_ID}/logo")
+        assert r_public.status_code == 200
+        assert r_public.headers["x-ffbb-logo-uuid"] == ORB_LOGO_UUID
+
+        monkeypatch.setenv("FFBB_API_KEY_ALLOW_ASSETS", "0")
+        r_blocked = await ac.get(f"/api/v1/club/{ORB_ID}/logo")
+        assert r_blocked.status_code == 401
+
+
 def test_parse_match_time_characterization():
     """Vérifie la fidélité de _parse_match_time sur les formats valides, nuls et mal formés."""
     from ffbb_data_client.server.routers.clubs import _parse_match_time
