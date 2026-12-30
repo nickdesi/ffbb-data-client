@@ -147,6 +147,11 @@ _CLUB_EVENTS_CACHE: _BoundedLRUCache[
 _CLUB_EVENTS_INFLIGHT: dict[
     tuple[int, str, str], asyncio.Task[list[dict[str, Any]]]
 ] = {}
+# Poules (id) et clubs (nom, département) dont le dernier appel Score'n'co a échoué :
+# leurs rencontres peuvent manquer ou dater d'avant la panne.
+_INCOMPLETE: _BoundedLRUCache[str | tuple[str, str], bool] = _BoundedLRUCache(
+    maxsize=1024
+)
 
 _CIRCUIT_STATE: dict[str, Any] = {
     "unavailable_until": 0.0,
@@ -429,6 +434,7 @@ def clear_scorenco_cache() -> None:
     _CLUB_ID_CACHE.clear()
     _CLUB_EVENTS_CACHE.clear()
     _CLUB_EVENTS_INFLIGHT.clear()
+    _INCOMPLETE.clear()
     _CIRCUIT_STATE["unavailable_until"] = 0.0
     _CIRCUIT_STATE["half_open_probe"] = False
 
@@ -632,10 +638,26 @@ def _parse_poule_competition(
     return rencontres
 
 
+def _club_key(club_name: str, postal_code: str) -> tuple[str, str]:
+    clean_name = " ".join(str(club_name or "").split())
+    return _norm_label(clean_name), str(postal_code or "").strip()[:2]
+
+
+def scorenco_poule_incomplete(poule_id: int | str) -> bool:
+    """Vrai si le dernier appel Score'n'co de cette poule a échoué."""
+    return bool(_INCOMPLETE.get(str(poule_id).strip()))
+
+
+def scorenco_club_incomplete(club_name: str, postal_code: str = "") -> bool:
+    """Vrai si le dernier appel Score'n'co de ce club a échoué."""
+    return bool(_INCOMPLETE.get(_club_key(club_name, postal_code)))
+
+
 async def _fetch_poule_uncached(
     pid: str, cid: str, stale_fallback: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     data = await _post_graphql(_QUERY_POULE, {"pat": f"%poule={pid}%"})
+    _INCOMPLETE[pid] = not data
     if not data:
         if stale_fallback:
             _POULE_CACHE[pid] = (time.monotonic(), stale_fallback, _POULE_STALE_RETRY_S)
@@ -768,7 +790,7 @@ async def resolve_scorenco_club_id(
     if not clean_name:
         return None
     dept = str(postal_code or "").strip()[:2]
-    cache_key = (_norm_label(clean_name), dept)
+    cache_key = _club_key(club_name, postal_code)
     now = time.monotonic()
     cached = _CLUB_ID_CACHE.get(cache_key)
     can_probe_poules = bool(sample_poule_id or poule_ids)
@@ -783,9 +805,11 @@ async def resolve_scorenco_club_id(
     patterns = [clean_name, *(f"%{p}%" for p in _club_search_patterns(clean_name)[1:])]
 
     club_id: int | None = None
+    failed = False
     for pat in patterns:
         data = await _post_graphql(_QUERY_FIND_CLUB, {"name": pat})
         if not data:
+            failed = True
             continue
         candidates = [
             c
@@ -806,6 +830,7 @@ async def resolve_scorenco_club_id(
         if club_id is not None:
             break
         data = await _post_graphql(_QUERY_POULE, {"pat": f"%poule={probe_pid}%"})
+        failed = failed or not data
         for comp in (data or {}).get("competitions_competition") or []:
             if extract_poule_id_from_fede_url(comp.get("fede_url")) != probe_pid:
                 continue
@@ -863,17 +888,26 @@ async def resolve_scorenco_club_id(
             if len(winners) == 1:
                 club_id = winners[0]
 
+    _INCOMPLETE[cache_key] = failed and club_id is None
+    if _INCOMPLETE[cache_key]:
+        # Une panne ne prouve pas que le club est inconnu : ne pas la mémoriser.
+        return None
     ttl = _CLUB_ID_TTL_S if club_id is not None else _CLUB_ID_NEG_TTL_S
     _CLUB_ID_CACHE[cache_key] = (time.monotonic(), club_id, ttl)
     return club_id
 
 
 async def _fetch_club_events_uncached(
-    sc_club_id: int, ds: str, de: str, stale_fallback: list[dict[str, Any]]
+    sc_club_id: int,
+    ds: str,
+    de: str,
+    stale_fallback: list[dict[str, Any]],
+    club_key: tuple[str, str],
 ) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     page_size = 400
     complete = True
+    _INCOMPLETE[club_key] = False
     for page in range(3):
         data = await _post_graphql(
             _QUERY_CLUB_EVENTS,
@@ -887,6 +921,7 @@ async def _fetch_club_events_uncached(
         )
         if not data:
             complete = False
+            _INCOMPLETE[club_key] = True
             break
         page_events = [
             ev
@@ -965,7 +1000,9 @@ async def fetch_scorenco_club_events(
     inflight = _CLUB_EVENTS_INFLIGHT.get(key)
     if inflight is None:
         inflight = asyncio.create_task(
-            _fetch_club_events_uncached(sc_club_id, ds, de, stale_fallback)
+            _fetch_club_events_uncached(
+                sc_club_id, ds, de, stale_fallback, _club_key(club_name, postal_code)
+            )
         )
         _CLUB_EVENTS_INFLIGHT[key] = inflight
         try:

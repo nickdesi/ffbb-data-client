@@ -35,6 +35,7 @@ from ...helpers.poule_archive import (
 )
 from ...helpers.scorenco_fallback import (
     extract_poule_id_from_fede_url,
+    scorenco_club_incomplete,
     scorenco_club_window,
     scorenco_place_to_salle,
     scorenco_time_to_paris,
@@ -1194,9 +1195,12 @@ def _build_club_matches_response(
     *,
     offset: int,
     limit: int | None,
+    degraded: bool = False,
 ) -> dict[str, Any]:
     """Applique le Cache-Control et formate la réponse paginée de `/matches`."""
-    response.headers["Cache-Control"] = match_aware_cache_control(180, 600)
+    response.headers["Cache-Control"] = (
+        DEGRADED_CACHE_CONTROL if degraded else match_aware_cache_control(180, 600)
+    )
     total_count = len(matches_list)
     paged_matches = (
         matches_list[offset : offset + limit]
@@ -1215,6 +1219,7 @@ def _build_club_matches_response(
             "offset": offset,
             "has_more": (offset + len(paged_matches)) < total_count,
         },
+        **({"degraded": True} if degraded else {}),
     }
 
 
@@ -1415,6 +1420,7 @@ async def _get_club_matches_meilisearch(
         matches_list,
         offset=offset,
         limit=limit,
+        degraded=scorenco_club_incomplete(club_name, postal_code),
     )
 
 
