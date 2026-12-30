@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-30
+
 ### Added
 - **Identifiants d'équipe sur toutes les rencontres (`meilisearch_fallback.py`, `clubs.py`)** : sans Directus, `GET /api/v1/poule/{poule_id}` expose `idEngagementEquipe1` et `idEngagementEquipe2` (vides si l'équipe n'est pas identifiée avec certitude). `GET /api/v1/club/{organisme_id}/matches` expose, quand ils sont connus, ces deux champs ainsi que `idScorencoEquipe1` et `idScorencoEquipe2`, identiques à ceux de la poule. L'équipe 1 est toujours l'équipe à domicile.
 
@@ -651,7 +653,8 @@ if organisme is None:
     print("Organization not found or error occurred")
 ```
 
-[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.1...master
+[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.7.0...master
+[2.7.0]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/nickdesi/ffbb-data-client/compare/v2.5.8...v2.6.0
 [2.3.3]: https://github.com/nickdesi/ffbb-data-client/compare/v2.3.2...v2.3.3

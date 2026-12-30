@@ -1,6 +1,18 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.6.1 (Latest Release)
+## Version 2.7.0 (Latest Release)
+
+### Nouveauté
+- **Identifiants d'équipe** ([#87](https://github.com/nickdesi/ffbb-data-client/pull/87)) : les rencontres de poule et de club exposent les identifiants d'engagement FFBB et d'équipe Score'n'co lorsqu'ils sont disponibles.
+
+### Correctifs
+- **Engagements de poule** ([#86](https://github.com/nickdesi/ffbb-data-client/pull/86)) : le repli recherche les engagements officiels des poules absentes de l'index des compétitions.
+- **Panne Score'n'co** ([#88](https://github.com/nickdesi/ffbb-data-client/pull/88)) : les réponses concernées signalent une dégradation et évitent de mettre en cache une réponse partielle comme complète.
+- **Classements et cache** ([#89](https://github.com/nickdesi/ffbb-data-client/pull/89)) : une équipe n'alimente plus plusieurs lignes du classement calculé et les rencontres en cache sont protégées des modifications des appelants.
+
+---
+
+## Version 2.6.1
 
 ### Correctifs
 - **Repli Directus** : après un refus BunnyCDN, le SDK et le relais n'essaient plus d'autres en-têtes ou origines. Le disjoncteur bloque aussi les requêtes encore en attente, laissant les sources de repli prendre le relais.
