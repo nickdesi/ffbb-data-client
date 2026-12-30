@@ -27,6 +27,7 @@ from ...helpers.meilisearch_fallback import (
     organisme_from_meilisearch as _organisme_from_meilisearch,
 )
 from ...helpers.meilisearch_fallback import (
+    relation_id,
     resolve_organisme_logo_id,
 )
 from ...helpers.normalization import parse_categorie
@@ -568,7 +569,16 @@ def _meili_hit_to_match_card(
     }
     if opp_logo_id:
         card["opponentLogo"] = f"/api/v1/assets/{opp_logo_id}"
+    _set_engagement_ids(card, hm)
     return card
+
+
+def _set_engagement_ids(card: dict[str, Any], row: dict[str, Any]) -> None:
+    """Reporte les engagements FFBB (équipe 1 = domicile) sur une carte qui n'en a pas."""
+    for key in ("idEngagementEquipe1", "idEngagementEquipe2"):
+        engagement_id = relation_id(row.get(key))
+        if engagement_id and not card.get(key):
+            card[key] = engagement_id
 
 
 def _merge_official_poule_rencontres_to_club(
@@ -713,6 +723,7 @@ def _merge_official_poule_rencontres_to_club(
                 if not existing.get("round") and r.get("numeroJournee"):
                     existing["round"] = str(r.get("numeroJournee"))
                     changed = True
+                _set_engagement_ids(existing, r)
                 if not existing.get("competition") and meta.get("competition"):
                     existing["competition"] = meta["competition"]
                     changed = True
@@ -757,6 +768,7 @@ def _merge_official_poule_rencontres_to_club(
                         break
             if opp_logo:
                 card["opponentLogo"] = opp_logo
+            _set_engagement_ids(card, r)
             matches_list.append(card)
             changed = True
     return changed
@@ -951,7 +963,18 @@ def _merge_scorenco_club_events(
             ]
             if len(same_team_slot) == 1:
                 existing = same_team_slot[0]
+        team_ids = {
+            "idScorencoEquipe1": str(home_t.get("team_id") or ""),
+            "idScorencoEquipe2": str(away_t.get("team_id") or ""),
+        }
         if existing is not None:
+            if bool(existing.get("isHome")) != is_home:
+                # Domicile/extérieur inversé entre les deux sources : on croise les ids.
+                team_ids = dict(zip(team_ids, reversed(team_ids.values())))
+            for key, team_id in team_ids.items():
+                if team_id and not existing.get(key):
+                    existing[key] = team_id
+                    changed = True
             existing_opp = str(existing.get("opponent") or "")
             if pid and opp_name and existing_opp:
                 opp_aliases.setdefault((pid, _norm_team_label(opp_name)), existing_opp)
@@ -1000,6 +1023,7 @@ def _merge_scorenco_club_events(
             "scoreEquipe2": s2_int if is_played else None,
             "competitionUrl": comp_path,
             "teamLogo": club_logo_url,
+            **{key: team_id for key, team_id in team_ids.items() if team_id},
         }
         opp_norm = " ".join(opp_name.upper().split())
         opp_logo = opp_logos.get(opp_norm) or str(opp_t.get("logo") or "")

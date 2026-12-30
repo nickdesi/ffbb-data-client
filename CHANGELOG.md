@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Identifiants d'équipe sur toutes les rencontres (`meilisearch_fallback.py`, `clubs.py`)** : sans Directus, `GET /api/v1/poule/{poule_id}` expose `idEngagementEquipe1` et `idEngagementEquipe2` (vides si l'équipe n'est pas identifiée avec certitude). `GET /api/v1/club/{organisme_id}/matches` expose, quand ils sont connus, ces deux champs ainsi que `idScorencoEquipe1` et `idScorencoEquipe2`, identiques à ceux de la poule. L'équipe 1 est toujours l'équipe à domicile.
+
 ### Fixed
 - **Engagements officiels des poules absentes de `ffbbserver_competitions` (`meilisearch_fallback.py`)** : sans Directus, `GET /api/v1/poule/{poule_id}` lit désormais `ffbbserver_engagements` pour ces poules (surtout des phases 2 et 3). Les classements portent l'id d'engagement et le nom FFBB au lieu d'un id interne `meili_{poule}_{n}` et du nom Score'n'co. Sans rencontre officielle dans la poule, chaque équipe Score'n'co est associée à un seul engagement, et une rencontre dont une équipe n'est pas reconnue est conservée au lieu d'être écartée.
 - **Panne Score'n'co signalée (`scorenco_fallback.py`, `poules.py`, `clubs.py`)** : sans Directus, lorsque l'appel à Score'n'co échoue, `GET /api/v1/poule/{poule_id}`, son `/classement` et `GET /api/v1/club/{organisme_id}/matches` renvoient `"degraded": true` avec le cache court des réponses dégradées. Une poule vide ou un classement à zéro n'est plus mis en cache comme une réponse complète. Un club introuvable à cause de la panne n'est plus mémorisé comme inconnu pendant 30 minutes.

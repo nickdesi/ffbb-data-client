@@ -987,6 +987,39 @@ def _copy_scorenco_team_ids(existing: dict[str, Any], inc: dict[str, Any]) -> No
         existing["idScorencoEquipe2"] = id2
 
 
+def relation_id(value: Any) -> str:
+    """Id d'une relation FFBB, donnée seule (``"12"``) ou dépliée (``{"id": "12"}``)."""
+    return str((value.get("id") if isinstance(value, dict) else value) or "").strip()
+
+
+def _fill_engagement_ids(
+    rencontres: list[dict[str, Any]], classements: list[dict[str, Any]]
+) -> None:
+    """Complète ``idEngagementEquipe1/2`` d'après le nom officiel de l'équipe.
+
+    Un nom porté par deux engagements de la poule (deux équipes d'un club dont le
+    numéro est omis) est ambigu : l'id reste vide.
+    """
+    ids_by_name: dict[str, set[str]] = {}
+    named_ids = [
+        (c["idEngagement"]["nom"], c["idEngagement"]["id"]) for c in classements
+    ] + [
+        (m.get(f"nomEquipe{side}"), m.get(f"idEngagementEquipe{side}"))
+        for m in rencontres
+        for side in (1, 2)
+    ]
+    for name, engagement_id in named_ids:
+        if name and str(engagement_id or "").isdigit():
+            ids_by_name.setdefault(_norm_team(name), set()).add(str(engagement_id))
+    for m in rencontres:
+        for side in (1, 2):
+            if not m.get(f"idEngagementEquipe{side}"):
+                ids = ids_by_name.get(_norm_team(m.get(f"nomEquipe{side}") or ""), ())
+                m[f"idEngagementEquipe{side}"] = (
+                    next(iter(ids)) if len(ids) == 1 else ""
+                )
+
+
 def _merge_poule_rencontres(
     rencontres: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
@@ -1282,6 +1315,8 @@ async def poule_from_meilisearch(
                     "idOrganismeEquipe2": (
                         str(org2.get("id") or "") if isinstance(org2, dict) else ""
                     ),
+                    "idEngagementEquipe1": relation_id(r.get("idEngagementEquipe1")),
+                    "idEngagementEquipe2": relation_id(r.get("idEngagementEquipe2")),
                     "logoEquipe1": str(logo1 or ""),
                     "logoEquipe2": str(logo2 or ""),
                     "date_rencontre": dt_r,
@@ -1361,6 +1396,8 @@ async def poule_from_meilisearch(
                 "quotient": 0.0,
             }
         )
+
+    _fill_engagement_ids(rencontres, classements)
 
     # Calculer les statistiques réelles depuis les rencontres jouées de la poule
     teams_stats: dict[str, dict[str, Any]] = {}
