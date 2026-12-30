@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import html as html_lib
+import logging
 import os
 import re
 import time
@@ -36,10 +37,14 @@ from .scorenco_fallback import (
     _significant_tokens,
     _token_stem_hit,
     fetch_scorenco_poule_rencontres,
+    scorenco_poule_incomplete,
+    scorenco_poule_names,
     teams_match,
     teams_match_loose,
     teams_numeric_conflict,
 )
+
+logger = logging.getLogger(__name__)
 
 _POULE_TO_COMP_CACHE: dict[str, tuple[str, str]] = {}
 _POULE_COMP_INDEX_BUILT_AT = 0.0
@@ -80,6 +85,9 @@ _SR_CELL_RE = re.compile(r"<t[hd][^>]*>(.*?)</t[hd]>", re.S | re.I)
 _SR_TAG_RE = re.compile(r"<[^>]+>")
 _SR_DATE_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})$")
 _SR_SALLE_RE = re.compile(r"/salle/salle-(\d+)", re.I)
+
+
+_TEAM_NUMBER_RE = re.compile(r"\s*-\s*\d+$")
 
 
 def _norm_team(name: str) -> str:
@@ -777,6 +785,7 @@ def _same_calendar_day(a: Any, b: Any) -> bool:
 # un côté fort (3) ⇒ 5,5. Un seul côté reconnu reste sous le seuil ; deux numéros
 # d'équipe différents des DEUX côtés sont bloqués par `teams_numeric_conflict`.
 _FIXTURE_MERGE_THRESHOLD = 5.0
+_TEAM_KEYS = ("nomEquipe1", "nomEquipe2")
 
 
 def _fixture_hour(item: dict[str, Any]) -> str:
@@ -844,6 +853,55 @@ def _record_team_aliases(
             aliases.setdefault(_norm_team(sc_name), official)
 
 
+def _pair_with_engagements(
+    rencontres: list[dict[str, Any]], engagement_names: list[str]
+) -> dict[str, str]:
+    """Associe chaque équipe Score'n'co à un engagement de la poule, un pour un.
+
+    Une paire n'est retenue que si chacun est le seul candidat de l'autre ; elle libère
+    ensuite les autres équipes (« Saint Amand » une fois « Saint Saulve » associé).
+    La dernière équipe prend le dernier engagement, si tous les engagements sont nommés.
+    """
+
+    def _two_shared_words(a: str, b: str) -> bool:
+        return _shared_token_count(a, b) >= 2 and not teams_numeric_conflict(a, b)
+
+    teams = {str(m.get(k) or "") for m in rencontres for k in _TEAM_KEYS} - {""}
+    free = {name for name in engagement_names if name}
+    pairs: dict[str, str] = {}
+    for matcher in (teams_match, _two_shared_words, teams_match_loose):
+        found = True
+        while found:
+            found = False
+            for team in sorted(teams):
+                candidates = [name for name in free if matcher(name, team)]
+                if len(candidates) != 1:
+                    continue
+                if sum(matcher(candidates[0], other) for other in teams) != 1:
+                    continue
+                pairs[team] = candidates[0]
+                teams.discard(team)
+                free.discard(candidates[0])
+                found = True
+    if len(teams) == len(free) == 1 and all(engagement_names):
+        pairs[teams.pop()] = free.pop()
+    return pairs
+
+
+def _teams_without_engagement(
+    pid: str, rencontres: list[dict[str, Any]], engagements: list[Any]
+) -> list[dict[str, str]]:
+    """Lignes de classement des équipes Score'n'co qu'aucun engagement n'a reconnues."""
+    if not engagements or not all(_is_scorenco(m) for m in rencontres):
+        return []
+    known = set(_engagement_names(engagements))
+    teams = {str(m.get(k) or "") for m in rencontres for k in _TEAM_KEYS} - {""}
+    return [
+        {"id": f"meili_{pid}_{idx}", "nom": name}
+        for idx, name in enumerate(sorted(teams - known), start=1)
+    ]
+
+
 def _apply_team_aliases(
     rencontres: list[dict[str, Any]],
     aliases: dict[str, str],
@@ -853,8 +911,15 @@ def _apply_team_aliases(
 
     Chaque équipe Score'n'co est renommée via les appariements appris ou un nom
     officiel unique compatible ; une rencontre dont une équipe reste sans nom
-    officiel est écartée. Sans aucune référence officielle, rien n'est modifié.
+    officiel est écartée, car elle peut doubler une rencontre officielle. Sans
+    rencontre officielle, il n'y a pas de doublon possible : toutes sont gardées.
     """
+    if all(_is_scorenco(m) for m in rencontres):
+        names = _pair_with_engagements(rencontres, extra_official or [])
+        for m in rencontres:
+            for k in _TEAM_KEYS:
+                m[k] = names.get(m[k], m[k])
+        return
     official = {
         str(m.get(k) or "")
         for m in rencontres
@@ -886,6 +951,10 @@ def _apply_team_aliases(
             m["nomEquipe1"], m["nomEquipe2"] = n1, n2
         kept.append(m)
     rencontres[:] = kept
+
+
+def _engagement_names(engagements: list[Any]) -> list[str]:
+    return [str(e.get("nom") or "") for e in engagements if isinstance(e, dict)]
 
 
 def _official_only(rencontres: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1050,6 +1119,85 @@ def _merge_poule_rencontres(
             existing["location"] = inc["location"]
 
 
+def _engagement_team_name(engagement: dict[str, Any]) -> str:
+    """Nom d'équipe tel que la FFBB l'écrit sur les rencontres (``CLUB - 2``)."""
+    name = str(
+        engagement.get("nomEquipe") or engagement.get("nomOrganisme") or ""
+    ).strip()
+    number = str(engagement.get("numeroEquipe") or "").strip()
+    return f"{name} - {number}" if name and number else name
+
+
+async def _poule_engagements_from_meilisearch(
+    pid: str, competition_nom: str, poule_nom: str
+) -> tuple[str, list[dict[str, str]]]:
+    """``(competition_id, engagements)`` d'une poule absente de ffbbserver_competitions.
+
+    L'index des engagements ne se filtre pas par id de poule : on filtre par noms,
+    puis on ne garde que l'id exact (des poules de départements différents sont homonymes).
+    """
+    if not competition_nom or not poule_nom:
+        return "", []
+    try:
+        hits = await meili_search_async(
+            MEILISEARCH_INDEX_ENGAGEMENTS,
+            {
+                "q": "",
+                "filter": (
+                    f'idCompetition.nom = "{escape_meilisearch_value(competition_nom)}"'
+                    f' AND idPoule.nom = "{escape_meilisearch_value(poule_nom)}"'
+                ),
+                "limit": 1000,
+            },
+        )
+    except Exception as exc:
+        logger.warning("Engagements de la poule indisponibles: %s", type(exc).__name__)
+        return "", []
+
+    cid = ""
+    engagements: list[dict[str, str]] = []
+    for hit in hits:
+        if str((hit.get("idPoule") or {}).get("id") or "") != pid:
+            continue
+        cid = cid or str((hit.get("idCompetition") or {}).get("id") or "")
+        engagements.append(
+            {"id": str(hit.get("id") or ""), "nom": _engagement_team_name(hit)}
+        )
+    register_poule_competition(pid, cid, poule_nom)
+    return cid, engagements
+
+
+def _match_ranking_teams(engagements: list[str], teams: list[str]) -> dict[int, str]:
+    """Associe chaque ligne du classement (par index) à une équipe des rencontres.
+
+    Une équipe ne sert qu'une fois : « BC LYON » ne reprend pas les résultats de
+    « BC LYON - 2 » quand cette équipe a sa propre ligne. Du plus sûr au moins sûr :
+    même nom, même nom au numéro d'équipe près, puis nom inclus dans un seul autre.
+    """
+    names = {idx: _norm_team(name) for idx, name in enumerate(engagements) if name}
+    free = {team: _norm_team(team) for team in sorted(teams)}
+    matched: dict[int, str] = {}
+
+    def _take(idx: int, team: str) -> None:
+        matched[idx] = team
+        del names[idx], free[team]
+
+    def _without_number(name: str) -> str:
+        return _TEAM_NUMBER_RE.sub("", name)
+
+    for simplify in (str, _without_number):
+        for idx, name in list(names.items()):
+            for team, team_name in free.items():
+                if simplify(name) == simplify(team_name):
+                    _take(idx, team)
+                    break
+    for idx, name in list(names.items()):
+        candidates = [t for t, n in free.items() if name in n or n in name]
+        if len(candidates) == 1:
+            _take(idx, candidates[0])
+    return matched
+
+
 async def poule_from_meilisearch(
     poule_id: int | str,
     competition_id: int | str | None = None,
@@ -1081,6 +1229,7 @@ async def poule_from_meilisearch(
                     poule_nom = p.get("nom") or poule_nom
                     break
 
+    engagements: list[Any] = (poule_entry or {}).get("engagements") or []
     rencontres: list[dict[str, Any]] = []
     if not cid and not poule_entry:
         sc_only, sr_only = await asyncio.gather(
@@ -1095,7 +1244,10 @@ async def poule_from_meilisearch(
         _merge_poule_rencontres(rencontres, sr_only, aliases)
         _merge_poule_rencontres(rencontres, archived_only, aliases)
         _merge_poule_rencontres(rencontres, sc_only, aliases)
-        _apply_team_aliases(rencontres, aliases)
+        cid, engagements = await _poule_engagements_from_meilisearch(
+            pid, *scorenco_poule_names(pid)
+        )
+        _apply_team_aliases(rencontres, aliases, _engagement_names(engagements))
         if sr_only:
             archive_rencontres(pid, _official_only(rencontres))
     else:
@@ -1185,12 +1337,17 @@ async def poule_from_meilisearch(
         _merge_poule_rencontres(rencontres, sr_rencontres, team_aliases)
         _merge_poule_rencontres(rencontres, archived_rencontres, team_aliases)
         _merge_poule_rencontres(rencontres, sc_rencontres, team_aliases)
-        engagement_names = [
-            str(e.get("nom") or "")
-            for e in (poule_entry or {}).get("engagements") or []
-            if isinstance(e, dict)
-        ]
-        _apply_team_aliases(rencontres, team_aliases, engagement_names)
+        if not engagements:
+            comp_nom, sc_poule_nom = scorenco_poule_names(pid)
+            for r in rencontres_raw:
+                comp = r.get("competitionId") if isinstance(r, dict) else None
+                if isinstance(comp, dict) and comp.get("nom"):
+                    comp_nom = str(comp["nom"])
+                    break
+            _, engagements = await _poule_engagements_from_meilisearch(
+                pid, comp_nom, poule_nom or sc_poule_nom
+            )
+        _apply_team_aliases(rencontres, team_aliases, _engagement_names(engagements))
 
         official_rows = _official_only(rencontres)
         if official_rows:
@@ -1208,7 +1365,10 @@ async def poule_from_meilisearch(
     )
 
     classements: list[dict[str, Any]] = []
-    engagements = (poule_entry or {}).get("engagements") or []
+    engagements = [
+        *engagements,
+        *_teams_without_engagement(pid, rencontres, engagements),
+    ]
     for idx, eng in enumerate(engagements, start=1):
         if not isinstance(eng, dict):
             continue
@@ -1283,20 +1443,12 @@ async def poule_from_meilisearch(
                 pass
 
     if classements and teams_stats:
-        norm_stats = {
-            " ".join(k.upper().split()): v for k, v in teams_stats.items() if k
-        }
-        for c in classements:
-            c_nom = " ".join(
-                str((c.get("organisme") or {}).get("nom") or "").upper().split()
-            )
-            st = norm_stats.get(c_nom)
-            if not st and c_nom:
-                for k_norm, v in norm_stats.items():
-                    if c_nom in k_norm or k_norm in c_nom:
-                        st = v
-                        break
-            if st:
+        ranked_teams = _match_ranking_teams(
+            [c["organisme"]["nom"] for c in classements], list(teams_stats)
+        )
+        for idx, c in enumerate(classements):
+            if idx in ranked_teams:
+                st = teams_stats[ranked_teams[idx]]
                 diff = st["paniersMarques"] - st["paniersEncaisses"]
                 quot = (
                     round(st["paniersMarques"] / st["paniersEncaisses"], 3)
@@ -1366,12 +1518,16 @@ async def poule_from_meilisearch(
                 }
             )
 
-    return {
+    poule: dict[str, Any] = {
         "id": pid,
         "nom": poule_nom or f"Poule {pid}",
         "rencontres": rencontres,
         "classements": classements,
     }
+    if scorenco_poule_incomplete(pid):
+        # Des rencontres peuvent manquer, et le classement est calculé sur elles.
+        poule["degraded"] = True
+    return poule
 
 
 async def club_rencontres_from_meilisearch(club_code: str) -> list[dict[str, Any]]:

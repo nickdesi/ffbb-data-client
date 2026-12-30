@@ -95,7 +95,7 @@ jobs:
             --national \
             --dest /tmp/logos-national \
             --webp \
-            --workers 8 \
+            --workers 1 \
             --allow-partial \
             $EXTRA_FLAGS | tee /tmp/sync_national.log
 

@@ -1,6 +1,15 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.6.0 (Latest Release)
+## Version 2.6.1 (Latest Release)
+
+### Correctifs
+- **Repli Directus** : après un refus BunnyCDN, le SDK et le relais n'essaient plus d'autres en-têtes ou origines. Le disjoncteur bloque aussi les requêtes encore en attente, laissant les sources de repli prendre le relais.
+- **Logos nationaux** : la synchronisation limite la cadence des téléchargements et respecte `Retry-After`. Si le refus persiste ou que l'attente dépasse le budget du lot, le dernier pack publié est conservé.
+- **Docker** : `/health` vérifie le conteneur sans appeler les services amont. `/health/ready` reste disponible pour surveiller les dépendances. Les deux workers par défaut se partagent le budget Directus.
+
+---
+
+## Version 2.6.0
 
 ### Nouveauté
 - **Identifiants d'équipe Score'n'co ([#84](https://github.com/nickdesi/ffbb-data-client/pull/84))** : `GET /api/v1/poule/{poule_id}` peut désormais renvoyer `idScorencoEquipe1` et `idScorencoEquipe2` sur les rencontres enrichies par Score'n'co. Ces champs permettent de suivre les équipes d'une phase à l'autre ; les identifiants officiels ne changent pas.

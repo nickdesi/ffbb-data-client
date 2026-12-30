@@ -15,11 +15,16 @@ import os
 import re
 import shutil
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from time import monotonic, sleep, time
 from typing import Any
 
 import httpx
+
+MAX_RPS = float(os.getenv("FFBB_LOGOS_MAX_RPS", "3.0"))
+MAX_RETRY_AFTER_SECONDS = float(os.getenv("FFBB_LOGOS_MAX_RETRY_AFTER", "30.0"))
+DEFAULT_RATE_LIMIT_WAIT_SECONDS = 2.0
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 LOGOS_DIR = ROOT_DIR / "data" / "logos"
@@ -273,14 +278,47 @@ def try_import_local(uuid: str, local_dir: Path | None, dest_dir: Path) -> Path 
     return dest
 
 
-def try_download_directus(
+def _is_waf_block(resp: httpx.Response) -> bool:
+    if resp.status_code != 403:
+        return False
+    content_type = (resp.headers.get("content-type") or "").lower()
+    if "text/html" in content_type:
+        return True
+    try:
+        body = resp.text.strip().lower()
+    except Exception:
+        return False
+    return (
+        "bunnycdn" in body or body.startswith("<!doctype") or body.startswith("<html")
+    )
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        return max(0.0, dt.timestamp() - time())
+    except (TypeError, ValueError):
+        return None
+
+
+def _download_once(
     client: httpx.Client,
     uuid: str,
     dest_dir: Path,
     *,
     as_webp: bool = False,
-) -> tuple[bool, int | str]:
-    url = f"{DIRECTUS_BASE_URL}/assets/{uuid}"
+) -> tuple[bool, int | str, float | None, bool]:
+    base_url = (os.getenv("API_FFBB_BASE_URL") or DIRECTUS_BASE_URL).rstrip("/")
+    url = f"{base_url}/assets/{uuid}"
     headers = {
         "User-Agent": "FFBB/2.4.1 (Linux; U; Android 14; com.ffbb.ffbb; Build/2412)",
         "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
@@ -291,10 +329,20 @@ def try_download_directus(
     try:
         resp = client.get(url, headers=headers)
         if resp.status_code != 200:
-            return False, resp.status_code
+            retry_after = (
+                _parse_retry_after(resp.headers.get("retry-after"))
+                if resp.status_code == 429
+                else None
+            )
+            return False, resp.status_code, retry_after, _is_waf_block(resp)
         ext = detect_image_ext(resp.content)
         if not ext:
-            return False, f"invalid_body({resp.headers.get('content-type', '?')})"
+            return (
+                False,
+                f"invalid_body({resp.headers.get('content-type', '?')})",
+                None,
+                False,
+            )
         payload = resp.content
         if as_webp and ext != ".svg":
             converted = convert_to_webp(payload)
@@ -303,9 +351,20 @@ def try_download_directus(
                 ext = ".webp"
         dest = dest_dir / f"{uuid}{ext}"
         dest.write_bytes(payload)
-        return True, len(payload)
+        return True, len(payload), None, False
     except Exception as exc:
-        return False, type(exc).__name__
+        return False, type(exc).__name__, None, False
+
+
+def try_download_directus(
+    client: httpx.Client,
+    uuid: str,
+    dest_dir: Path,
+    *,
+    as_webp: bool = False,
+) -> tuple[bool, int | str]:
+    ok, info, _, _ = _download_once(client, uuid, dest_dir, as_webp=as_webp)
+    return ok, info
 
 
 def main() -> int:
@@ -422,9 +481,10 @@ def main() -> int:
     downloaded = 0
     blocked: list[tuple[str, str, int | str]] = []
     workers = max(1, min(args.workers, 16))
-    limits = httpx.Limits(
-        max_connections=workers + 4, max_keepalive_connections=workers
-    )
+    limits = httpx.Limits(max_connections=4, max_keepalive_connections=2)
+    min_interval = 1.0 / max(0.1, MAX_RPS)
+    last_request_at: float | None = None
+    aborted_reason: str | None = None
 
     with httpx.Client(
         timeout=15.0, proxy=args.proxy, follow_redirects=True, limits=limits
@@ -438,40 +498,79 @@ def main() -> int:
             else:
                 to_download.append((uuid, club))
 
-        if workers == 1:
-            for uuid, club in to_download:
-                ok, info = try_download_directus(
+        if workers > 1 and to_download:
+            print(
+                f"Cadence bornée à {MAX_RPS:.1f} req/s en mode séquentiel (--workers {workers} plafonné à 1)."
+            )
+
+        for uuid, club in to_download:
+            if last_request_at is not None:
+                remaining = min_interval - (monotonic() - last_request_at)
+                if remaining > 0:
+                    sleep(remaining)
+            last_request_at = monotonic()
+
+            ok, info, retry_after, is_waf = _download_once(
+                client, uuid, dest_dir, as_webp=args.webp
+            )
+            if ok:
+                print(f"  [DOWNLOADED] {uuid} ({club}) ({info} bytes)")
+                downloaded += 1
+                continue
+
+            if is_waf:
+                print(f"  [ABORT WAF]  {uuid} ({club}) -> {info}")
+                blocked.append((uuid, club, info))
+                aborted_reason = "refus BunnyCDN WAF (403 HTML)"
+                break
+
+            if info == 429:
+                wait_seconds = (
+                    retry_after
+                    if retry_after is not None
+                    else DEFAULT_RATE_LIMIT_WAIT_SECONDS
+                )
+                if wait_seconds > MAX_RETRY_AFTER_SECONDS:
+                    print(
+                        f"  [ABORT 429]  {uuid} ({club}) -> Retry-After {wait_seconds:.1f}s > {MAX_RETRY_AFTER_SECONDS:.1f}s"
+                    )
+                    blocked.append((uuid, club, info))
+                    aborted_reason = f"429 Retry-After trop long ({wait_seconds:.1f}s)"
+                    break
+
+                sleep(wait_seconds)
+                last_request_at = monotonic()
+                ok, info, _, is_waf = _download_once(
                     client, uuid, dest_dir, as_webp=args.webp
                 )
                 if ok:
                     print(f"  [DOWNLOADED] {uuid} ({club}) ({info} bytes)")
                     downloaded += 1
-                else:
-                    print(f"  [BLOCKED]    {uuid} ({club}) -> {info}")
-                    blocked.append((uuid, club, info))
-        else:
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {
-                    pool.submit(
-                        try_download_directus,
-                        client,
-                        uuid,
-                        dest_dir,
-                        as_webp=args.webp,
-                    ): (uuid, club)
-                    for uuid, club in to_download
-                }
-                for fut in as_completed(futures):
-                    uuid, club = futures[fut]
-                    ok, info = fut.result()
-                    if ok:
-                        downloaded += 1
-                    else:
-                        blocked.append((uuid, club, info))
+                    continue
+
+                blocked.append((uuid, club, info))
+                if is_waf or info == 429:
+                    print(f"  [ABORT 429]  {uuid} ({club}) -> {info} après attente")
+                    aborted_reason = (
+                        "refus BunnyCDN WAF après 429"
+                        if is_waf
+                        else "429 répété après attente Retry-After"
+                    )
+                    break
+                print(f"  [BLOCKED]    {uuid} ({club}) -> {info}")
+                continue
+
+            print(f"  [BLOCKED]    {uuid} ({club}) -> {info}")
+            blocked.append((uuid, club, info))
 
     print(
         f"\nRésumé: {imported} importé(s) localement, {downloaded} téléchargé(s), {len(blocked)} bloqué(s)."
     )
+    if aborted_reason:
+        print(
+            f"Arrêt anticipé du lot ({aborted_reason}) : le dernier pack publié est préservé."
+        )
+        return 3
     if blocked:
         print(
             "Astuce: relancez avec un VPN hors-FR ou `--proxy <http/socks5>` si BunnyCDN WAF renvoie 403."

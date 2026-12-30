@@ -366,7 +366,11 @@ def _waf_short_circuit(method: str, url: str) -> Response | None:
 
 
 def _waf_record(response: Response, url: str) -> None:
-    if response.status_code != 403 or not _is_bunnycdn_block(response):
+    if (
+        response.status_code != 403
+        or _is_waf_short_circuit(response)
+        or not _is_bunnycdn_block(response)
+    ):
         return
     host = urlparse(url).netloc
     now = time.monotonic()
@@ -409,8 +413,8 @@ def should_retry(
         and hasattr(response, "status_code")
         and response.status_code in config.retry_on_status_codes
     ):
-        # 403: only retry BunnyCDN WAF blocks (HTML), not Directus permission errors (JSON)
-        if response.status_code == 403 and not _is_bunnycdn_block(response):
+        # 403: never retry (neither BunnyCDN WAF blocks nor Directus permission errors)
+        if response.status_code == 403:
             return False
         return True
 
@@ -553,6 +557,12 @@ def make_http_request_with_retry(
         if limiter:
             limiter.acquire_sync()
         try:
+            if (
+                not bypass_waf_circuit
+                and (blocked := _waf_short_circuit(method, url)) is not None
+            ):
+                return blocked
+
             if method.upper() == "GET":
                 resp = session.get(
                     url, headers=headers, timeout=timeout_config.to_httpx()
@@ -566,6 +576,8 @@ def make_http_request_with_retry(
                 )
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
+
+            _waf_record(resp, url)
 
             status = getattr(resp, "status_code", None)
             if limiter:
@@ -732,6 +744,12 @@ async def make_http_request_with_retry_async(
         if limiter:
             await limiter.acquire()
         try:
+            if (
+                not bypass_waf_circuit
+                and (blocked := _waf_short_circuit(method, url)) is not None
+            ):
+                return blocked
+
             if method.upper() == "GET":
                 resp = await session.get(
                     url, headers=headers, timeout=timeout_config.to_httpx()
@@ -745,6 +763,8 @@ async def make_http_request_with_retry_async(
                 )
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
+
+            _waf_record(resp, url)
 
             status = getattr(resp, "status_code", None)
             if limiter:
