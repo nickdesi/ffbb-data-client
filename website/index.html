@@ -564,10 +564,15 @@
                                 <td style="padding: 0.85rem 1rem;">Recherche universelle</td>
                                 <td style="padding: 0.85rem 1rem; color: #cbd5e1;">Clubs, compétitions, gymnases, tournois et 3x3</td>
                             </tr>
+                            <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
+                                <td style="padding: 0.85rem 1rem;"><code>GET /api/v1/club/{id_or_code}/logo</code></td>
+                                <td style="padding: 0.85rem 1rem;">Logo Club (ID / Code)</td>
+                                <td style="padding: 0.85rem 1rem; color: #cbd5e1;">Résolution O(1) par ID organisme (<code>9282</code>) ou code FFBB (<code>ARA0063029</code>) via l'index national WebP</td>
+                            </tr>
                             <tr>
                                 <td style="padding: 0.85rem 1rem;"><code>GET /api/v1/assets/{asset_id}</code></td>
                                 <td style="padding: 0.85rem 1rem;">Proxy Logos &amp; Assets</td>
-                                <td style="padding: 0.85rem 1rem; color: #cbd5e1;">Sert les logos officiels via pack national WebP (2 754+ logos) ou relais Directus</td>
+                                <td style="padding: 0.85rem 1rem; color: #cbd5e1;">Sert les logos officiels via pack national WebP (2 760+ logos) ou relais Directus</td>
                             </tr>
                         </tbody>
                     </table>

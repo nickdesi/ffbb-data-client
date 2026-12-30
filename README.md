@@ -291,6 +291,7 @@ GET /api/v1/search
 GET /api/v1/club/{id}
 GET /api/v1/club/{id}/teams
 GET /api/v1/club/{id}/matches
+GET /api/v1/club/{id_or_code}/logo
 GET /api/v1/poule/{id}
 GET /api/v1/poule/{id}/classement
 GET /api/v1/lives
@@ -332,7 +333,7 @@ et **cache Edge** par route :
 | Scénario | Avant (`v2.5.1`) | Après (`v2.5.2+` + Edge Cache) | Gain observé / estimé |
 | --- | --- | --- | --- |
 | **Gros payloads JSON** (ex. `/api/v1/search`) | Non compressé (~463 Ko, ~660 ms) | `GZipMiddleware` + cache chaud (~50 Ko, ~71 ms) | **-89 %** de bande passante et latence (mesuré) |
-| **Revalidation logos** (`/api/v1/assets/{uuid}`) | Téléchargement complet à chaque revalidation | `ETag` + `If-None-Match` → `304 Not Modified` | **-100 %** de payload sur revalidation |
+| **Revalidation logos** (`/api/v1/assets/{uuid}`, `/api/v1/club/{id_or_code}/logo`) | Téléchargement complet à chaque revalidation | `ETag` + `If-None-Match` → `304 Not Modified` (index O(1) 2 789+ clubs) | **-100 %** de payload sur revalidation |
 | **Requêtes répétées** (`/salle`, `/rencontre`, `/poule`, `/competition`, `/saisons`, `/lives`) | 1 appel amont par requête (~150–400 ms) | Hit RAM serveur (< 5 ms) ou Edge (~15–30 ms), 0 appel amont | **-85 % à -98 %** de latence et **-80 % à -95 %** d’appels amont |
 | **Pic concurrent** (N utilisateurs / matchs d’un même club) | N appels amont simultanés (ex. 50 lookups pour la même salle) | 1 seul appel amont mutualisé (`asyncio.shield`) | **-80 % à -98 %** de requêtes amont (facteur 1/N) |
 | **Enrichissement `get_club_matches`** (salle + logo adversaire) | Séquentiel (salle puis logo) | Parallèle (`asyncio.gather`) + singleflight salles | **-35 % à -50 %** à froid |
