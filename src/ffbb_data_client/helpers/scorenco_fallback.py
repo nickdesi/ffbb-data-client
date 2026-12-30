@@ -664,7 +664,10 @@ async def _fetch_poule_uncached(
 async def fetch_scorenco_poule_rencontres(
     poule_id: int | str, competition_id: int | str = ""
 ) -> list[dict[str, Any]]:
-    """Récupère les rencontres d'une poule FFBB sur Score'n'co (avec horaires & salles)."""
+    """Récupère les rencontres d'une poule FFBB sur Score'n'co (avec horaires & salles).
+
+    Renvoie des copies : l'appelant peut les renommer ou les compléter sans toucher au cache.
+    """
     if not _is_enabled():
         return []
     pid = str(poule_id or "").strip()
@@ -675,7 +678,7 @@ async def fetch_scorenco_poule_rencontres(
     now = time.monotonic()
     cached = _POULE_CACHE.get(pid)
     if cached and (now - cached[0]) < cached[2]:
-        return cached[1]
+        return [dict(item) for item in cached[1]]
 
     stale_fallback = cached[1] if cached else []
     inflight = _POULE_INFLIGHT.get(pid)
@@ -683,11 +686,13 @@ async def fetch_scorenco_poule_rencontres(
         inflight = asyncio.create_task(_fetch_poule_uncached(pid, cid, stale_fallback))
         _POULE_INFLIGHT[pid] = inflight
         try:
-            return await inflight
+            result = await inflight
         finally:
             if _POULE_INFLIGHT.get(pid) is inflight:
                 _POULE_INFLIGHT.pop(pid, None)
-    return await inflight
+    else:
+        result = await inflight
+    return [dict(item) for item in result]
 
 
 def _pick_club_candidate(

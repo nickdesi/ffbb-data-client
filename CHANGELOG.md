@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Classement calculé d'une poule (`meilisearch_fallback.py`)** : les résultats d'une équipe ne sont plus comptés sur deux lignes lorsque son nom contient celui d'une autre (`ANNECY BASKET` et `CRAN PRINGY ANNECY BASKET`, `BC LYON` et `BC LYON - 2`).
+- **Cache des rencontres Score'n'co (`scorenco_fallback.py`)** : `fetch_scorenco_poule_rencontres` renvoie des copies. La route poule ne renomme plus les équipes directement dans le cache.
+
 ## [2.6.1] - 2026-12-30
 
 ### Fixed
