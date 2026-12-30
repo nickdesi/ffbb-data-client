@@ -278,9 +278,11 @@ Documentation interactive :
 
 - Swagger UI : `http://localhost:8000/docs`
 - OpenAPI JSON : `http://localhost:8000/openapi.json`
-- Healthcheck : `http://localhost:8000/health`
-- Readiness : `http://localhost:8000/health/ready`
+- Healthcheck (liveness Docker, sans appel amont) : `http://localhost:8000/health`
+- Readiness (supervision Directus + Meilisearch) : `http://localhost:8000/health/ready`
 - Métriques Prometheus : `http://localhost:8000/metrics`
+
+*(Par défaut, l’image Docker lance 2 workers `uvicorn` avec un budget Directus réparti par processus : `FFBB_MAX_RPS=1.5`, `FFBB_MAX_BURST=1`, `FFBB_MAX_CONCURRENCY=1`, soit 3 req/s et 2 requêtes simultanées par conteneur. Le limiteur étant local à chaque processus, adaptez ces variables si vous déployez plusieurs réplicas.)*
 
 Principales routes :
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Protection anti-WAF BunnyCDN (Directus, Worker, tokens, logos, Docker)** :
+  - Suppression des rotations de User-Agent et des bascules d'origine sur refus WAF (`403 text/html`) dans le SDK (`http_requests_utils.py`, `retry_utils.py`, `token_manager.py`, `web_probe.py`) et dans le Cloudflare Worker (`worker.js`), avec vérification du disjoncteur après acquisition du limiteur et enregistrement immédiat avant libération.
+  - Synchronisation nationale des logos (`scripts/sync_logos.py`, `sync-national-logos.yml`) : cadence plafonnée (3 req/s, séquentiel), respect de `Retry-After` sur `429`, et arrêt anticipé (code retour non nul même avec `--allow-partial`) sur refus WAF ou `429` répété/trop long afin de préserver le dernier pack publié valide.
+  - Image Docker (`Dockerfile`) : sonde `HEALTHCHECK` basculée sur `/health` (liveness locale, `/health/ready` conservé pour la supervision des dépendances) et budget Directus réparti entre les 2 workers `uvicorn` (`FFBB_MAX_RPS=1.5`, `FFBB_MAX_BURST=1`, `FFBB_MAX_CONCURRENCY=1`).
+
 ## [2.6.0] - 2026-12-30
 
 ### Added

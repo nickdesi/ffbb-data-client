@@ -13,6 +13,7 @@ import pytest
 from ffbb_data_client.helpers import meilisearch_fallback as mf
 from ffbb_data_client.utils import retry_utils
 from ffbb_data_client.utils.retry_utils import (
+    RetryConfig,
     make_http_request_with_retry,
     make_http_request_with_retry_async,
     waf_blocked_hosts,
@@ -56,6 +57,20 @@ def test_directus_json_403_does_not_open_circuit() -> None:
     assert waf_blocked_hosts() == {}
 
 
+def test_explicit_retry_policy_still_does_not_retry_waf_denial() -> None:
+    session = MagicMock()
+    session.get.side_effect = [_blocked(), httpx.Response(200)]
+    response = make_http_request_with_retry(
+        "GET",
+        URL,
+        {},
+        cached_session=session,
+        retry_config=RetryConfig(retry_on_status_codes=[403], base_delay=0),
+    )
+    assert response.status_code == 403
+    assert session.get.call_count == 1
+
+
 def test_circuit_half_opens_after_cooldown() -> None:
     session = MagicMock()
     session.get.return_value = _blocked()
@@ -88,6 +103,38 @@ async def test_async_waf_block_opens_circuit() -> None:
     await make_http_request_with_retry_async("GET", URL, {}, cached_session=session)
 
     assert session.get.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_waiting_request_does_not_leave_after_waf_denial(monkeypatch) -> None:
+    semaphore = asyncio.Semaphore(1)
+    queued = asyncio.Event()
+    limiter = MagicMock()
+
+    async def acquire() -> None:
+        if semaphore.locked():
+            queued.set()
+        await semaphore.acquire()
+
+    limiter.acquire = acquire
+    limiter.release = semaphore.release
+    monkeypatch.setattr(retry_utils, "get_directus_rate_limiter", lambda: limiter)
+    sent: list[httpx.Request] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        await asyncio.wait_for(queued.wait(), timeout=1)
+        return _blocked()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        first, second = await asyncio.gather(
+            make_http_request_with_retry_async("GET", URL, {}, cached_session=client),
+            make_http_request_with_retry_async("GET", URL, {}, cached_session=client),
+        )
+
+    assert first.status_code == second.status_code == 403
+    assert second.headers["x-ffbb-waf-circuit"] == "open"
+    assert len(sent) == 1
 
 
 @pytest.mark.asyncio
@@ -579,12 +626,11 @@ def test_reset_host_waf_block() -> None:
     assert waf_blocked_hosts().get("bo.ffbb.com") is None
 
 
-def test_http_get_rotates_user_agent_on_bunnycdn_403() -> None:
+def test_http_get_stops_on_waf_denial() -> None:
     from ffbb_data_client.helpers.http_requests_utils import http_get
 
     retry_utils.reset_waf_circuit()
     session = MagicMock()
-    # First call with initial UA returns blocked, second with fallback returns 200
     session.get.side_effect = [
         _blocked(),
         httpx.Response(200, json={"status": "ok"}, request=httpx.Request("GET", URL)),
@@ -593,15 +639,12 @@ def test_http_get_rotates_user_agent_on_bunnycdn_403() -> None:
     headers = {"user-agent": "BlockedBot/1.0"}
     response = http_get(URL, headers, cached_session=session)
 
-    assert response.status_code == 200
-    assert session.get.call_count == 2
-    # Verify fallback UA was applied
-    called_headers = session.get.call_args_list[1].kwargs["headers"]
-    assert "FFBB/" in called_headers["user-agent"]
+    assert response.status_code == 403
+    assert session.get.call_count == 1
 
 
 @pytest.mark.asyncio
-async def test_http_get_async_rotates_user_agent_on_bunnycdn_403() -> None:
+async def test_http_get_async_stops_on_waf_denial() -> None:
     from ffbb_data_client.helpers.http_requests_utils import http_get_async
 
     retry_utils.reset_waf_circuit()
@@ -618,10 +661,8 @@ async def test_http_get_async_rotates_user_agent_on_bunnycdn_403() -> None:
     headers = {"user-agent": "BlockedBot/1.0"}
     response = await http_get_async(URL, headers, cached_session=session)
 
-    assert response.status_code == 200
-    assert session.get.await_count == 2
-    called_headers = session.get.await_args_list[1].kwargs["headers"]
-    assert "FFBB/" in called_headers["user-agent"]
+    assert response.status_code == 403
+    assert session.get.await_count == 1
 
 
 def test_sportsregions_cache_is_bounded_lru() -> None:
@@ -771,10 +812,10 @@ async def test_proxy_request_skips_ua_rotation_and_logs_waf_once(
 
 
 @pytest.mark.asyncio
-async def test_direct_ua_rotation_logs_waf_warning_once(
+async def test_direct_request_logs_waf_warning_once(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Direct-mode UA rotation keeps the WAF circuit closed and logs the warning once."""
+    """Le refus ouvre le disjoncteur sans nouvelle requête sortante."""
     from ffbb_data_client.helpers.http_requests_utils import http_get_async
 
     monkeypatch.setenv("FFBB_ENABLE_DIRECTUS", "1")
@@ -799,6 +840,7 @@ async def test_direct_ua_rotation_logs_waf_warning_once(
             )
 
         assert resp.status_code == 403
+        assert session.get.await_count == 1
         assert waf_blocked_hosts().get("api.ffbb.com") is not None
         waf_warnings = [
             rec for rec in caplog.records if "BunnyCDN WAF 403" in rec.getMessage()
