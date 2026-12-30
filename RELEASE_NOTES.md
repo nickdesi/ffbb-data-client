@@ -1,6 +1,17 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.5.8 (Latest Release)
+## Version 2.6.0 (Latest Release)
+
+### Nouveauté
+- **Identifiants d'équipe Score'n'co ([#84](https://github.com/nickdesi/ffbb-data-client/pull/84))** : `GET /api/v1/poule/{poule_id}` peut désormais renvoyer `idScorencoEquipe1` et `idScorencoEquipe2` sur les rencontres enrichies par Score'n'co. Ces champs permettent de suivre les équipes d'une phase à l'autre ; les identifiants officiels ne changent pas.
+
+### Correctifs
+- `/openapi.json` utilise la version du paquet installé. Les builds Docker ne reprennent plus automatiquement le dernier tag distant.
+- La synchronisation des logos respecte l'origine configurée et le menu du site s'adapte aux petits écrans.
+
+---
+
+## Version 2.5.8
 
 ### 🔓 Résolution du `403` BunnyCDN WAF sur le Cloudflare Worker (`#83`)
 - **Suppression de `Referer`/`Origin` navigateur (`workers/ffbb-directus-proxy/worker.js`, `config.py`)** : BunnyCDN renvoie désormais un `403` HTML sur `api.ffbb.com` lorsque `Referer`/`Origin` (`https://competitions.ffbb.com`) sont envoyés avec le User-Agent mobile Android FFBB. Leur retrait rétablit instantanément les réponses `200 OK` JSON.
