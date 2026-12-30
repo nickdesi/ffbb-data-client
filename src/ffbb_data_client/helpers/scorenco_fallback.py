@@ -178,7 +178,7 @@ query FfbbPouleByUrl($pat: String!) {
           score
           team_in_season {
             short_name
-            team { name club { id name department { code } } }
+            team { id name club { id name department { code } } }
           }
         }
       }
@@ -584,6 +584,11 @@ def _parse_poule_competition(
                     or ""
                 ).strip()
 
+            def _pt_team_id(pt: dict[str, Any]) -> str:
+                tis = pt.get("team_in_season") or {}
+                team = tis.get("team") or {} if isinstance(tis, dict) else {}
+                return str(team.get("id") or "") if isinstance(team, dict) else ""
+
             t1 = _pt_name(home)
             t2 = _pt_name(away)
             if not t1 or not t2:
@@ -614,6 +619,8 @@ def _parse_poule_competition(
                     "joue": 1 if is_played else 0,
                     "nomEquipe1": t1,
                     "nomEquipe2": t2,
+                    "idScorencoEquipe1": _pt_team_id(home),
+                    "idScorencoEquipe2": _pt_team_id(away),
                     "logoEquipe1": "",
                     "logoEquipe2": "",
                     "date_rencontre": dt_iso,
