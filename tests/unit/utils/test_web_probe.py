@@ -1,9 +1,13 @@
 """Tests for ffbb_data_client.utils.web_probe."""
 
+from email.message import Message
+from io import BytesIO
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 import pytest
 
+from ffbb_data_client.exceptions import FFBBAuthenticationError
 from ffbb_data_client.utils.web_probe import clear_probe_cache, probe_ffbb_web_origins
 
 
@@ -78,6 +82,33 @@ def test_probe_ffbb_web_origins_unreachable():
         assert result["healthy_directus_urls"] == []
         assert result["directus_bo_urls"] == []
         assert "error" in result
+
+
+def test_directus_discovery_stops_at_first_waf_denial():
+    headers = Message()
+    headers["Content-Type"] = "text/html"
+    denied = HTTPError(
+        "https://bo.ffbb.com/items/configuration",
+        403,
+        "Forbidden",
+        headers,
+        BytesIO(b"<html>Denied</html>"),
+    )
+    page = MagicMock()
+    page.__enter__.return_value.read.return_value = (
+        b'<script src="/_next/static/chunks/config.js"></script>'
+    )
+    bundle = MagicMock()
+    bundle.__enter__.return_value.read.return_value = (
+        b'var e = { DIRECTUS_BO_URL: "https://bo.ffbb.com,https://bo.ffbb.app" };'
+    )
+    with patch(
+        "urllib.request.OpenerDirector.open", side_effect=[page, bundle, denied]
+    ) as mock_open:
+        with pytest.raises(FFBBAuthenticationError):
+            probe_ffbb_web_origins()
+
+    assert mock_open.call_count == 3
 
 
 def test_probe_ffbb_web_origins_nested_chunks_and_cache():

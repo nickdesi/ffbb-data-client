@@ -15,10 +15,12 @@ import logging
 import os
 import re
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
 from ..config import DEFAULT_USER_AGENT
+from ..exceptions import FFBBAuthenticationError
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +175,16 @@ def probe_ffbb_web_origins(
             with opener.open(hreq, timeout=min(5.0, timeout)) as hresp:
                 if hresp.status == 200:
                     healthy_directus_urls.append(candidate)
+        except urllib.error.HTTPError as exc:
+            content_type = (
+                exc.headers.get("Content-Type", "") if exc.headers else ""
+            ).lower()
+            if exc.code == 403 and "text/html" in content_type:
+                raise FFBBAuthenticationError(
+                    f"Blocked by BunnyCDN WAF on {cfg_url}",
+                    status_code=403,
+                ) from exc
+            logger.debug("Directus health probe failed for %s: %s", candidate, exc)
         except Exception as exc:
             # Candidate directus back-office did not respond cleanly to health check
             logger.debug("Directus health probe failed for %s: %s", candidate, exc)

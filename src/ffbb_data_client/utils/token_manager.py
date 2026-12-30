@@ -163,7 +163,7 @@ class TokenManager:
         _cache_config: CacheConfig | None = None,
     ) -> GetConfigurationResponse:
         """Fetch configuration without persisting its bearer tokens in HTTP cache."""
-        from .retry_utils import _is_bunnycdn_block, reset_host_waf_block
+        from .retry_utils import _is_bunnycdn_block
 
         configured_base = (
             os.getenv("API_FFBB_BASE_URL", API_FFBB_BASE_URL).strip().rstrip("/") + "/"
@@ -204,7 +204,6 @@ class TokenManager:
             )
             for ua in candidate_user_agents:
                 headers = {"user-agent": ua, **proxy_headers}
-                reset_host_waf_block(config_url)
 
                 def _get_json() -> dict[str, Any]:
                     response = make_http_request_with_retry(
@@ -253,11 +252,16 @@ class TokenManager:
                     return GetConfigurationResponse.from_dict(actual_data)
                 except FFBBAuthenticationError as cdn_exc:
                     logger.warning(
-                        f"BunnyCDN WAF blocked configuration fetch on {config_url} with UA '{ua}'. "
-                        f"Attempting next fallback..."
+                        "BunnyCDN WAF blocked configuration fetch on %s (%s). "
+                        "Stopping retries and engaging resilient fallback bearer tokens.",
+                        config_url,
+                        cdn_exc,
                     )
-                    last_error = cdn_exc
-                    continue
+                    return GetConfigurationResponse(
+                        id=1,
+                        key_dh=DEFAULT_FALLBACK_API_TOKEN,
+                        key_ms=DEFAULT_FALLBACK_MEILISEARCH_TOKEN,
+                    )
                 except PydanticValidationError as exc:
                     raise FFBBResponseValidationError(
                         "FFBB configuration response is missing valid bearer tokens"
@@ -290,7 +294,6 @@ class TokenManager:
                         )
                         for ua in candidate_user_agents:
                             headers = {"user-agent": ua}
-                            reset_host_waf_block(discovered_config_url)
                             try:
                                 resp = make_http_request_with_retry(
                                     "GET",
@@ -300,6 +303,17 @@ class TokenManager:
                                     retry_config=get_default_retry_config(),
                                     timeout_config=get_default_timeout_config(),
                                 )
+                                if resp.status_code == 403 and _is_bunnycdn_block(resp):
+                                    logger.warning(
+                                        "BunnyCDN WAF blocked discovered origin %s. "
+                                        "Engaging resilient fallback bearer tokens.",
+                                        discovered_config_url,
+                                    )
+                                    return GetConfigurationResponse(
+                                        id=1,
+                                        key_dh=DEFAULT_FALLBACK_API_TOKEN,
+                                        key_ms=DEFAULT_FALLBACK_MEILISEARCH_TOKEN,
+                                    )
                                 if resp.status_code == 200:
                                     import json as _json
 
@@ -322,6 +336,12 @@ class TokenManager:
                             except Exception as rec_exc:
                                 last_error = rec_exc
                                 continue
+            except FFBBAuthenticationError as waf_err:
+                logger.warning(
+                    "BunnyCDN WAF blocked web bundle origin discovery (%s). "
+                    "Stopping origin discovery.",
+                    waf_err,
+                )
             except Exception as probe_err:
                 logger.debug("Next.js web bundle fallback probe failed: %s", probe_err)
 

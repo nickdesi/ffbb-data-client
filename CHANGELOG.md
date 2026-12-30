@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Engagements officiels des poules absentes de `ffbbserver_competitions` (`meilisearch_fallback.py`)** : sans Directus, `GET /api/v1/poule/{poule_id}` lit désormais `ffbbserver_engagements` pour ces poules (surtout des phases 2 et 3). Les classements portent l'id d'engagement et le nom FFBB au lieu d'un id interne `meili_{poule}_{n}` et du nom Score'n'co. Sans rencontre officielle dans la poule, chaque équipe Score'n'co est associée à un seul engagement, et une rencontre dont une équipe n'est pas reconnue est conservée au lieu d'être écartée.
+- **Panne Score'n'co signalée (`scorenco_fallback.py`, `poules.py`, `clubs.py`)** : sans Directus, lorsque l'appel à Score'n'co échoue, `GET /api/v1/poule/{poule_id}`, son `/classement` et `GET /api/v1/club/{organisme_id}/matches` renvoient `"degraded": true` avec le cache court des réponses dégradées. Une poule vide ou un classement à zéro n'est plus mis en cache comme une réponse complète. Un club introuvable à cause de la panne n'est plus mémorisé comme inconnu pendant 30 minutes.
+- **Classement calculé d'une poule (`meilisearch_fallback.py`)** : les résultats d'une équipe ne sont plus comptés sur deux lignes lorsque son nom contient celui d'une autre (`ANNECY BASKET` et `CRAN PRINGY ANNECY BASKET`, `BC LYON` et `BC LYON - 2`).
+- **Cache des rencontres Score'n'co (`scorenco_fallback.py`)** : `fetch_scorenco_poule_rencontres` renvoie des copies. La route poule ne renomme plus les équipes directement dans le cache.
+
+## [2.6.1] - 2026-12-30
+
+### Fixed
+- **Protection anti-WAF BunnyCDN (Directus, Worker, tokens, logos, Docker)** :
+  - Suppression des rotations de User-Agent et des bascules d'origine sur refus WAF (`403 text/html`) dans le SDK (`http_requests_utils.py`, `retry_utils.py`, `token_manager.py`, `web_probe.py`) et dans le Cloudflare Worker (`worker.js`), avec vérification du disjoncteur après acquisition du limiteur et enregistrement immédiat avant libération.
+  - Synchronisation nationale des logos (`scripts/sync_logos.py`, `sync-national-logos.yml`) : cadence plafonnée (3 req/s, séquentiel), respect de `Retry-After` sur `429`, et arrêt anticipé (code retour non nul même avec `--allow-partial`) sur refus WAF ou `429` répété/trop long afin de préserver le dernier pack publié valide.
+  - Image Docker (`Dockerfile`) : sonde `HEALTHCHECK` basculée sur `/health` (liveness locale, `/health/ready` conservé pour la supervision des dépendances) et budget Directus réparti entre les 2 workers `uvicorn` (`FFBB_MAX_RPS=1.5`, `FFBB_MAX_BURST=1`, `FFBB_MAX_CONCURRENCY=1`).
 
 ## [2.6.0] - 2026-12-30
 
@@ -637,7 +648,8 @@ if organisme is None:
     print("Organization not found or error occurred")
 ```
 
-[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.0...master
+[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.1...master
+[2.6.1]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/nickdesi/ffbb-data-client/compare/v2.5.8...v2.6.0
 [2.3.3]: https://github.com/nickdesi/ffbb-data-client/compare/v2.3.2...v2.3.3
 [2.3.2]: https://github.com/nickdesi/ffbb-data-client/compare/v2.3.1...v2.3.2
