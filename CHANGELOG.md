@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-31
+
+### Added
+- **Identifiant organisme adverse (`clubs.py`)** : `GET /api/v1/club/{organisme_id}/matches` expose désormais `opponentOrganismeId` (additif, sans appel API supplémentaire) sur les chemins Directus, Meilisearch et archive officielle afin de permettre un rapprochement ID-First exact avec `/api/v1/poule/{poule_id}/classement`, y compris pour les ententes `IE - CTC` sans logo.
+- **Endpoint logo de club O(1) (`assets.py`, `scripts/sync_logos.py`)** : ajout de `GET/HEAD /api/v1/club/{id_or_code}/logo` adossé à l'index national et validation d'intégrité d'image, documenté dans le README et la landing page.
+
+### Fixed
+- **Release & tests (`Dockerfile`, `sync_logos.py`, `tests/`)** : récupération des tags Git lors du build Docker, redéploiement de GitHub Pages après publication PyPI, journalisation des erreurs de repli dans `sync_logos`, et séparation du test PIL avec `importorskip`.
+
 ## [2.7.0] - 2026-12-30
 
 ### Added
@@ -653,7 +662,8 @@ if organisme is None:
     print("Organization not found or error occurred")
 ```
 
-[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.7.0...master
+[Unreleased]: https://github.com/nickdesi/ffbb-data-client/compare/v2.8.0...master
+[2.8.0]: https://github.com/nickdesi/ffbb-data-client/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/nickdesi/ffbb-data-client/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/nickdesi/ffbb-data-client/compare/v2.5.8...v2.6.0

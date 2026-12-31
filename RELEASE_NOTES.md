@@ -1,6 +1,17 @@
 # Release Notes - FFBB Data Client
 
-## Version 2.7.0 (Latest Release)
+## Version 2.8.0 (Latest Release)
+
+### Nouveautés
+- **Identifiant organisme adverse (`clubs.py`)** : `GET /api/v1/club/{organisme_id}/matches` expose désormais `opponentOrganismeId` (additif, zéro appel API supplémentaire) sur les chemins Directus, Meilisearch et archive officielle. Les consommateurs peuvent rapprocher directement les matchs et les classements en ID-First, y compris pour les ententes `IE - CTC` sans logo.
+- **Logo club O(1)** : ajout et documentation de `GET/HEAD /api/v1/club/{id_or_code}/logo` avec index national et validation d'image.
+
+### Correctifs
+- Build Docker avec récupération des tags Git, redéploiement automatique de Pages après publication PyPI, journalisation du repli dans `sync_logos`, et isolation du test PIL via `importorskip`.
+
+---
+
+## Version 2.7.0
 
 ### Nouveauté
 - **Identifiants d'équipe** ([#87](https://github.com/nickdesi/ffbb-data-client/pull/87)) : les rencontres de poule et de club exposent les identifiants d'engagement FFBB et d'équipe Score'n'co lorsqu'ils sont disponibles.
