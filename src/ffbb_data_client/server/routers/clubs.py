@@ -569,6 +569,9 @@ def _meili_hit_to_match_card(
     }
     if opp_logo_id:
         card["opponentLogo"] = f"/api/v1/assets/{opp_logo_id}"
+    opp_org_id = relation_id(opp_org)
+    if opp_org_id:
+        card["opponentOrganismeId"] = opp_org_id
     _set_engagement_ids(card, hm)
     return card
 
@@ -677,6 +680,7 @@ def _merge_official_poule_rencontres_to_club(
             is_home = bool(m1 and not m2) or bool(m1 and m2)
             team_label = neq1 if is_home else neq2
             opp_name = neq2 if is_home else neq1
+            opp_org_id = (oid2 if is_home else oid1) or ""
 
             r1_raw = r.get("resultatEquipe1")
             r2_raw = r.get("resultatEquipe2")
@@ -723,6 +727,9 @@ def _merge_official_poule_rencontres_to_club(
                 if not existing.get("round") and r.get("numeroJournee"):
                     existing["round"] = str(r.get("numeroJournee"))
                     changed = True
+                if opp_org_id and not existing.get("opponentOrganismeId"):
+                    existing["opponentOrganismeId"] = opp_org_id
+                    changed = True
                 _set_engagement_ids(existing, r)
                 if not existing.get("competition") and meta.get("competition"):
                     existing["competition"] = meta["competition"]
@@ -768,6 +775,8 @@ def _merge_official_poule_rencontres_to_club(
                         break
             if opp_logo:
                 card["opponentLogo"] = opp_logo
+            if opp_org_id:
+                card["opponentOrganismeId"] = opp_org_id
             _set_engagement_ids(card, r)
             matches_list.append(card)
             changed = True
@@ -1180,6 +1189,7 @@ def _build_match_card_dict(
     competition_url: str,
     club_logo_url: str | None,
     opponent_logo: str | None,
+    opponent_organisme_id: str | None = None,
 ) -> dict[str, Any]:
     """Construit le dictionnaire canonique d'une carte de match club."""
     card: dict[str, Any] = {
@@ -1208,6 +1218,9 @@ def _build_match_card_dict(
     }
     if opponent_logo:
         card["opponentLogo"] = opponent_logo
+    opp_oid = str(opponent_organisme_id or "").strip()
+    if opp_oid:
+        card["opponentOrganismeId"] = opp_oid
     return card
 
 
@@ -1598,6 +1611,7 @@ async def _try_directus_fastpath_matches(
                     competition_url=str(row.get("url_competition") or ""),
                     club_logo_url=club_logo_url,
                     opponent_logo=opponent_logo,
+                    opponent_organisme_id=relation_id(opp_org) or None,
                 )
             )
 
@@ -1873,6 +1887,7 @@ async def _build_directus_n_plus_1_match_cards(
             competition_url=getattr(m, "url_competition", "") or "",
             club_logo_url=club_logo_url,
             opponent_logo=opponent_logo,
+            opponent_organisme_id=relation_id(opp_org_id) or None,
         )
 
     built_matches = await asyncio.gather(

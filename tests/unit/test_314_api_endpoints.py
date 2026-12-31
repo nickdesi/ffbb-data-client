@@ -366,8 +366,8 @@ async def test_club_matches_meilisearch_fallback_is_exact():
         "id": "200000014721289",
         "nomEquipe1": "ALFA SAINT JACQUES - 1",
         "nomEquipe2": "STADE CLERMONTOIS BASKET AUVERGNE - 1",
-        "idOrganismeEquipe1": {"code": "ARA0063070"},
-        "idOrganismeEquipe2": {"code": "ARA0063074"},
+        "idOrganismeEquipe1": {"id": "9311", "code": "ARA0063070"},
+        "idOrganismeEquipe2": {"id": "9326", "code": "ARA0063074"},
         "date_rencontre": "2026-10-17T13:00:00",
         "resultatEquipe1": 52,
         "resultatEquipe2": 111,
@@ -394,6 +394,7 @@ async def test_club_matches_meilisearch_fallback_is_exact():
     search.assert_awaited_once_with("ARA0063074")
     match = r.json()["matches"][0]
     assert match["isHome"] is False
+    assert match["opponentOrganismeId"] == "9311"
     assert (match["scoreLocal"], match["scoreOpponent"]) == (111, 52)
     assert match["competition"] == "Départementale masculine U15 - Division 10"
     assert match["location"] == (
