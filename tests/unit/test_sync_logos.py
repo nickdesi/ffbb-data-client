@@ -118,9 +118,8 @@ def test_repeated_or_long_rate_limit_aborts_partial_sync(run_sync, retry_after):
     )
 
 
-def test_corrupt_webp_is_rejected_and_index_is_written_atomically(tmp_path):
-    import json
-
+def test_corrupt_webp_is_rejected(tmp_path):
+    pytest.importorskip("PIL")
     script = Path(__file__).resolve().parents[2] / "scripts" / "sync_logos.py"
     spec = importlib.util.spec_from_file_location("sync_logos_extra", script)
     assert spec is not None and spec.loader is not None
@@ -140,6 +139,16 @@ def test_corrupt_webp_is_rejected_and_index_is_written_atomically(tmp_path):
     assert ok is False
     assert info == "corrupt_image"
     assert not (tmp_path / f"{UUIDS[0]}.webp").exists()
+
+
+def test_write_logo_index_is_atomic(tmp_path):
+    import json
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "sync_logos.py"
+    spec = importlib.util.spec_from_file_location("sync_logos_index", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
 
     index_path = tmp_path / "index.json"
     mod.write_logo_index(index_path, {"9282": UUIDS[0]}, {"ARA0063029": UUIDS[0]})
