@@ -10,11 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.8.0] - 2026-12-31
 
 ### Added
-- **Identifiant organisme adverse (`clubs.py`)** : `GET /api/v1/club/{organisme_id}/matches` expose désormais `opponentOrganismeId` (additif, sans appel API supplémentaire) sur les chemins Directus, Meilisearch et archive officielle afin de permettre un rapprochement ID-First exact avec `/api/v1/poule/{poule_id}/classement`, y compris pour les ententes `IE - CTC` sans logo.
-- **Endpoint logo de club O(1) (`assets.py`, `scripts/sync_logos.py`)** : ajout de `GET/HEAD /api/v1/club/{id_or_code}/logo` adossé à l'index national et validation d'intégrité d'image, documenté dans le README et la landing page.
+- **Endpoint logo de club O(1)** (`assets.py`, `scripts/sync_logos.py`) : ajout de `GET/HEAD /api/v1/club/{club_ref}/logo` résolvant un ID organisme, un code club FFBB ou un UUID via l'index national `index.json` (`by_org_id` et `by_code`) embarqué dans `logos-national.tar.gz`, avec replis locaux, fallback Meilisearch *singleflight* et cache borné hit/miss.
+- **Identifiant organisme adverse sur les matchs de club** (`clubs.py`) : `GET /api/v1/club/{organisme_id}/matches` expose désormais `opponentOrganismeId` (champ additif, zéro appel API supplémentaire) sur les chemins Directus, Meilisearch et archive officielle. Permet un rapprochement ID-First exact avec `/api/v1/poule/{poule_id}/classement`, y compris pour les ententes `IE - CTC` sans logo.
+- **Validation des images & exemption auth** : validation Pillow avant écriture des logos dans le pack national et alignement de `FFBB_API_KEY_ALLOW_ASSETS` sur `/api/v1/club/{club_ref}/logo`.
 
 ### Fixed
-- **Release & tests (`Dockerfile`, `sync_logos.py`, `tests/`)** : récupération des tags Git lors du build Docker, redéploiement de GitHub Pages après publication PyPI, journalisation des erreurs de repli dans `sync_logos`, et séparation du test PIL avec `importorskip`.
+- **Journalisation de repli (`sync_logos.py`)** : journalisation explicite des erreurs de repli.
+- **Pipeline de release (`Dockerfile`, CI)** : récupération des tags Git lors du build Docker et redéploiement de GitHub Pages déclenché après la publication PyPI.
+- **Tests (`test_sync_logos.py`)** : séparation du test PIL via `importorskip`.
+
+### Documentation
+- Documentation de `GET /api/v1/club/{id_or_code}/logo` dans le `README.md` et sur la landing page.
 
 ## [2.7.0] - 2026-12-30
 

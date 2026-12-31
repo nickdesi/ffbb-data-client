@@ -3,11 +3,17 @@
 ## Version 2.8.0 (Latest Release)
 
 ### Nouveautés
-- **Identifiant organisme adverse (`clubs.py`)** : `GET /api/v1/club/{organisme_id}/matches` expose désormais `opponentOrganismeId` (additif, zéro appel API supplémentaire) sur les chemins Directus, Meilisearch et archive officielle. Les consommateurs peuvent rapprocher directement les matchs et les classements en ID-First, y compris pour les ententes `IE - CTC` sans logo.
-- **Logo club O(1)** : ajout et documentation de `GET/HEAD /api/v1/club/{id_or_code}/logo` avec index national et validation d'image.
+- **Endpoint logo de club O(1)** : ajout de `GET/HEAD /api/v1/club/{club_ref}/logo` (ID organisme, code club FFBB ou UUID) via l'index national `index.json` (`by_org_id` / `by_code`) embarqué dans `logos-national.tar.gz`, avec replis locaux, fallback Meilisearch *singleflight* et cache borné hit/miss.
+- **Identifiant organisme adverse sur les matchs de club** : `GET /api/v1/club/{organisme_id}/matches` expose désormais `opponentOrganismeId` (additif, zéro appel API supplémentaire) sur les chemins Directus, Meilisearch et archive officielle. Les consommateurs peuvent rapprocher matchs et classements en ID-First, y compris pour les ententes `IE - CTC` sans logo.
+- **Validation des images & exemption auth** : validation Pillow avant écriture dans le pack national et alignement de `FFBB_API_KEY_ALLOW_ASSETS` sur `/api/v1/club/{club_ref}/logo`.
 
 ### Correctifs
-- Build Docker avec récupération des tags Git, redéploiement automatique de Pages après publication PyPI, journalisation du repli dans `sync_logos`, et isolation du test PIL via `importorskip`.
+- Journalisation des erreurs de repli dans `sync_logos.py`.
+- Récupération des tags Git pendant le build Docker et redéploiement automatique de GitHub Pages après publication PyPI.
+- Isolation du test PIL dans `test_sync_logos.py` via `importorskip`.
+
+### Documentation
+- Documentation de `GET /api/v1/club/{id_or_code}/logo` dans le `README.md` et sur la landing page.
 
 ---
 
