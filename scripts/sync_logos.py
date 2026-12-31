@@ -255,8 +255,11 @@ def fetch_national_catalog() -> tuple[dict[str, str], dict[str, str], dict[str, 
                 by_org_id.setdefault(key, clean_uuid)
             else:
                 by_code.setdefault(key.strip().upper(), clean_uuid)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(
+            f"  [WARN]       Fallback logos locaux indisponible: {exc}",
+            file=sys.stderr,
+        )
 
     return needed, by_org_id, by_code
 
